@@ -288,13 +288,16 @@ export function Navbar({ initialAuthenticated = false }: { initialAuthenticated?
         onClick={() => setMenuOpen(false)}
       />
 
-      {/* Menu panel */}
+      {/* Menu panel — UX-01: inert + aria-hidden while closed so its
+          links are removed from tab order and the a11y tree */}
       <div
         id="mobile-menu"
         ref={menuRef}
         role="dialog"
         aria-modal="true"
         aria-label="Mobile navigation"
+        aria-hidden={!menuOpen}
+        inert={!menuOpen}
         className="fixed inset-x-0 top-0 z-35 md:hidden flex flex-col transition-all duration-500"
         style={{
           paddingTop: `max(5rem, calc(var(--safe-top) + 5rem))`,

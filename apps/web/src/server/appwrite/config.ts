@@ -51,6 +51,8 @@ export const APPWRITE_CONFIG = {
     billingInfo: "billing_info",
     standaloneResources: "standalone_resources",
     coupons: "coupons",
+    resourcePurchases: "resource_purchases",
+    webhookEvents: "webhook_events",
   },
 
   // ── Storage Buckets ───────────────────────────────────────────────────────

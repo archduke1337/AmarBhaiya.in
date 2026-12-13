@@ -11,7 +11,7 @@ import {
   toDate, toDurationMinutes, toNumber,
 } from "@/server/appwrite/dashboard-data/internal";
 import {
-  cachedAboutPage, cachedBlogPost, cachedContactPage,
+  cachedAboutPage, cachedBlogPage, cachedBlogPost, cachedContactPage,
   cachedCourseDetail, cachedCoursesPage, cachedHomePage, cachedNotesPage,
 } from "@/server/cache/public-data";
 import type {
@@ -517,11 +517,8 @@ export async function getPublicCourseBySlug(
   return cachedCourseDetail(slug, () => getPublicCourseBySlugImpl(slug));
 }
 
-export async function getPublicBlogPageData(options: {
-  category?: string;
-}): Promise<BlogPageData> {
+async function getPublicBlogPageDataImpl(): Promise<BlogPageData> {
   const { tablesDB } = await createAdminClient();
-  const activeCategory = options.category ?? "all";
 
   const postRows = await safeListAllRows<BlogPostRow>(tablesDB, APPWRITE_CONFIG.tables.blogPosts, [
     Query.equal("isPublished", [true]),
@@ -550,16 +547,28 @@ export async function getPublicBlogPageData(options: {
       return rightTime - leftTime;
     });
 
-  const visiblePosts =
-    activeCategory === "all"
-      ? normalized
-      : normalized.filter((post) => post.category === activeCategory);
-
   const categories = Array.from(new Set(normalized.map((post) => post.category))).sort();
 
   return {
-    posts: visiblePosts,
+    posts: normalized,
     categories,
+  };
+}
+
+export async function getPublicBlogPageData(options: {
+  category?: string;
+}): Promise<BlogPageData> {
+  const activeCategory = options.category ?? "all";
+
+  // PERF-02: cache the full published list once (cachedBlogPage has a
+  // single fixed key), then apply the category filter per request so
+  // different categories never receive each other's cached result.
+  const all = await cachedBlogPage(() => getPublicBlogPageDataImpl());
+
+  if (activeCategory === "all") return all;
+  return {
+    posts: all.posts.filter((post) => post.category === activeCategory),
+    categories: all.categories,
   };
 }
 
@@ -660,22 +669,33 @@ async function getPublicNotesPageDataImpl(options?: {
   limit?: number;
 }): Promise<NotesPageData> {
   const { tablesDB } = await createAdminClient();
-  const noteRows = await safeListAllRows<StandaloneResourceRow>(
-    tablesDB,
-    APPWRITE_CONFIG.tables.standaloneResources,
-    [
-      Query.equal("isPublished", [true]),
-      Query.orderDesc("$createdAt"),
-    ]
-  );
-
-  const normalized = noteRows.map(toPublicNote);
-  const limited =
+  const baseQueries = [
+    Query.equal("isPublished", [true]),
+    Query.orderDesc("$createdAt"),
+  ];
+  const requestedLimit =
     typeof options?.limit === "number" && options.limit > 0
-      ? normalized.slice(0, options.limit)
-      : normalized;
+      ? Math.floor(options.limit)
+      : 0;
 
-  return { notes: limited };
+  // PERF-02: when a limit is requested, cap the query at the database
+  // (single bounded listRows) instead of fetching every published note
+  // and slicing in memory. Callers that need the full catalogue for
+  // client-side filtering pass no limit and keep the full-list behaviour.
+  const noteRows = requestedLimit > 0
+    ? (
+        await safeListRows<StandaloneResourceRow>(tablesDB, APPWRITE_CONFIG.tables.standaloneResources, [
+          ...baseQueries,
+          Query.limit(requestedLimit),
+        ])
+      ).rows
+    : await safeListAllRows<StandaloneResourceRow>(
+        tablesDB,
+        APPWRITE_CONFIG.tables.standaloneResources,
+        baseQueries
+      );
+
+  return { notes: noteRows.map(toPublicNote) };
 }
 
 export async function getPublicNotesPageData(options?: {

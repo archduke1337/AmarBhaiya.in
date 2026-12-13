@@ -185,6 +185,8 @@ async function main() {
   await idx(T2, "idx_isPublished", ["isPublished"]);
   await idx(T2, "idx_isFeatured", ["isFeatured"]);
   await idx(T2, "idx_title_ft", ["title"], "fulltext");
+  // DB-05: published-courses queries sort/filter by enrollmentCount
+  await idx(T2, "idx_published_enrollment", ["isPublished", "enrollmentCount"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 3. modules
@@ -208,6 +210,7 @@ async function main() {
   await text(T3, "description");
   await int(T3, "order", false, 0);
   await idx(T3, "idx_courseId", ["courseId"]);
+  await idx(T3, "idx_course_order", ["courseId", "order"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 4. lessons
@@ -237,6 +240,7 @@ async function main() {
   await bool(T4, "isFreePreview", false, false);
   await idx(T4, "idx_moduleId", ["moduleId"]);
   await idx(T4, "idx_courseId", ["courseId"]);
+  await idx(T4, "idx_course_order", ["courseId", "order"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 5. resources
@@ -317,6 +321,7 @@ async function main() {
   await idx(T7, "idx_userId", ["userId"]);
   await idx(T7, "idx_courseId", ["courseId"]);
   await idx(T7, "idx_user_lesson", ["userId", "lessonId"], "unique");
+  await idx(T7, "idx_user_course", ["userId", "courseId"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 8. quizzes
@@ -390,6 +395,7 @@ async function main() {
   await bool(T10, "passed", false, false);
   await idx(T10, "idx_userId", ["userId"]);
   await idx(T10, "idx_quizId", ["quizId"]);
+  await idx(T10, "idx_user_quiz", ["userId", "quizId"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 11. assignments
@@ -498,6 +504,7 @@ async function main() {
   await idx(T14, "idx_instructorId", ["instructorId"]);
   await idx(T14, "idx_scheduledAt", ["scheduledAt"]);
   await idx(T14, "idx_status", ["status"]);
+  await idx(T14, "idx_status_scheduled", ["status", "scheduledAt"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 15. session_rsvps
@@ -605,6 +612,7 @@ async function main() {
   await idx(T18, "idx_forumCatId", ["forumCatId"]);
   await idx(T18, "idx_userId", ["userId"]);
   await idx(T18, "idx_title_ft", ["title"], "fulltext");
+  await idx(T18, "idx_lastReplyAt", ["lastReplyAt"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 19. forum_replies
@@ -657,6 +665,9 @@ async function main() {
   await bool(T20, "couponUsageRecorded", false, false);
   await varchar(T20, "couponCode", 50);
   await int(T20, "originalAmount", false, 0);
+  // DB-01: refund tracking columns (types/appwrite.ts Payment already expects these)
+  await varchar(T20, "refundId", 100);
+  await int(T20, "refundAmount", false, 0);
   await dt(T20, "createdAt", true);
   await idx(T20, "idx_userId", ["userId"]);
   await idx(T20, "idx_courseId", ["courseId"]);
@@ -679,6 +690,8 @@ async function main() {
   }));
   await varchar(T21, "userId", 50, true);
   await varchar(T21, "planId", 50, true);
+  // DB-01: denormalised plan label (types/appwrite.ts Subscription.planName)
+  await varchar(T21, "planName", 200);
   await dt(T21, "startDate", true);
   await dt(T21, "endDate");
   await enumCol(T21, "status", ["active", "expired", "cancelled"], true, "active");
@@ -768,6 +781,7 @@ async function main() {
   await idx(T24, "idx_userId", ["userId"]);
   await idx(T24, "idx_isRead", ["isRead"]);
   await idx(T24, "idx_createdAt", ["createdAt"]);
+  await idx(T24, "idx_user_read", ["userId", "isRead"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 25. blog_posts
@@ -796,6 +810,7 @@ async function main() {
   await idx(T25, "idx_category", ["category"]);
   await idx(T25, "idx_isPublished", ["isPublished"]);
   await idx(T25, "idx_publishedAt", ["publishedAt"]);
+  await idx(T25, "idx_published_publishedAt", ["isPublished", "publishedAt"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 26. site_copy
@@ -915,6 +930,7 @@ async function main() {
   await idx(T29, "idx_accessModel", ["accessModel"]);
   await idx(T29, "idx_isPublished", ["isPublished"]);
   await idx(T29, "idx_title_ft", ["title"], "fulltext");
+  await idx(T29, "idx_createdAt", ["createdAt"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 30. coupons
@@ -947,6 +963,58 @@ async function main() {
   await idx(T30, "idx_code", ["code"], "unique");
   await idx(T30, "idx_courseId", ["courseId"]);
   await idx(T30, "idx_instructorId", ["instructorId"]);
+
+  // 31. webhook_events (PAY-03 event store)
+  const T31 = "webhook_events";
+  console.log(`\n31. ${T31}`);
+  await safe("table", () => db.createTable({
+    databaseId: DB, tableId: T31, name: T31,
+    permissions: [
+      Permission.read(Role.label("admin")),
+      Permission.create(Role.label("admin")),
+    ],
+  }));
+  await varchar(T31, "providerRef", 200, true);
+  await varchar(T31, "providerPaymentId", 50);
+  await varchar(T31, "event", 100, true);
+  await varchar(T31, "status", 50);
+  await medtext(T31, "rawPayload");
+  await dt(T31, "processedAt", true);
+  await idx(T31, "idx_providerRef", ["providerRef"]);
+  await idx(T31, "idx_processedAt", ["processedAt"]);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 32. resource_purchases (LMS-11: paid standalone resource entitlements)
+  // ═══════════════════════════════════════════════════════════════════════════
+  // One row per (userId, resourceId) — the unique index below is the
+  // entitlement, so order creation reuses a pending/failed/refunded row
+  // (new providerRef) instead of inserting a second row. Route handlers
+  // use the admin client; table perms follow the notifications pattern
+  // with admin-only writes.
+  const T32 = "resource_purchases";
+  console.log(`\n32. ${T32}`);
+  await safe("table", () => db.createTable({
+    databaseId: DB, tableId: T32, name: T32,
+    permissions: [
+      Permission.read(Role.users()),
+      Permission.create(Role.label("admin")),
+      Permission.update(Role.label("admin")),
+      Permission.delete(Role.label("admin")),
+    ],
+    rowSecurity: true,
+  }));
+  await varchar(T32, "userId", 50, true);
+  await varchar(T32, "resourceId", 50, true);
+  await varchar(T32, "paymentId", 50);
+  await int(T32, "amount", true);
+  await enumCol(T32, "status", ["pending", "completed", "failed", "refunded"], false, "pending");
+  await varchar(T32, "providerRef", 200);
+  await dt(T32, "createdAt", true);
+  await idx(T32, "idx_userId", ["userId"]);
+  await idx(T32, "idx_resourceId", ["resourceId"]);
+  await idx(T32, "idx_user_resource", ["userId", "resourceId"], "unique");
+  await idx(T32, "idx_providerRef", ["providerRef"]);
+  await idx(T32, "idx_status", ["status"]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Storage Buckets

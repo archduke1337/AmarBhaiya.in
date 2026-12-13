@@ -1,4 +1,5 @@
 import type { MetadataRoute } from "next";
+import { Query } from "node-appwrite";
 
 export const revalidate = 3600;
 
@@ -21,14 +22,22 @@ const STATIC_ROUTES = [
   { path: "/cookie-policy", priority: 0.3, changeFreq: "yearly" as const },
   { path: "/grievance-redressal", priority: 0.3, changeFreq: "yearly" as const },
   { path: "/community-guidelines", priority: 0.3, changeFreq: "yearly" as const },
+  { path: "/careers", priority: 0.4, changeFreq: "monthly" as const },
 ];
 
-export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const baseUrl = "https://amarbhaiya.in";
+function validDate(value: unknown): Date | undefined {
+  if (typeof value !== "string" || value.trim().length === 0) return undefined;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
 
-  const staticEntries = STATIC_ROUTES.map((r) => ({
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://amarbhaiya.in";
+
+  // SEO-02: static entries omit lastModified rather than fabricating a
+  // fresh build date on every regeneration.
+  const staticEntries: MetadataRoute.Sitemap = STATIC_ROUTES.map((r) => ({
     url: `${baseUrl}${r.path}`,
-    lastModified: new Date(),
     changeFrequency: r.changeFreq as "weekly" | "daily" | "monthly" | "yearly",
     priority: r.priority,
   }));
@@ -41,24 +50,41 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ]);
     const { tablesDB } = await createAdminClient();
 
+    // SEO-01: only published content, and only rows with a real slug
+    // (never fall back to the internal $id in a public URL).
     const [courseRows, blogRows] = await Promise.all([
-      safeListAllRows(tablesDB, APPWRITE_CONFIG.tables.courses),
-      safeListAllRows(tablesDB, APPWRITE_CONFIG.tables.blogPosts),
+      safeListAllRows(tablesDB, APPWRITE_CONFIG.tables.courses, [
+        Query.equal("isPublished", [true]),
+      ]),
+      safeListAllRows(tablesDB, APPWRITE_CONFIG.tables.blogPosts, [
+        Query.equal("isPublished", [true]),
+      ]),
     ]);
 
-    const courseEntries = courseRows.map((course) => ({
-      url: `${baseUrl}/courses/${String(course.slug || course.$id)}`,
-      lastModified: new Date(String(course.$updatedAt ?? Date.now())),
-      changeFrequency: "weekly" as const,
-      priority: 0.7,
-    }));
+    const courseEntries: MetadataRoute.Sitemap = courseRows
+      .filter((course) => typeof course.slug === "string" && course.slug.trim().length > 0)
+      .map((course) => {
+        const lastModified = validDate(course.$updatedAt);
+        return {
+          url: `${baseUrl}/courses/${String(course.slug)}`,
+          ...(lastModified ? { lastModified } : {}),
+          changeFrequency: "weekly" as const,
+          priority: 0.7,
+        };
+      });
 
-    const blogEntries = blogRows.map((post) => ({
-      url: `${baseUrl}/blog/${String(post.slug || post.$id)}`,
-      lastModified: new Date(String(post.$updatedAt ?? Date.now())),
-      changeFrequency: "monthly" as const,
-      priority: 0.6,
-    }));
+    const blogEntries: MetadataRoute.Sitemap = blogRows
+      .filter((post) => typeof post.slug === "string" && post.slug.trim().length > 0)
+      .map((post) => {
+        const lastModified =
+          validDate(post.publishedAt) ?? validDate(post.$updatedAt);
+        return {
+          url: `${baseUrl}/blog/${String(post.slug)}`,
+          ...(lastModified ? { lastModified } : {}),
+          changeFrequency: "monthly" as const,
+          priority: 0.6,
+        };
+      });
 
     return [...staticEntries, ...courseEntries, ...blogEntries];
   } catch {

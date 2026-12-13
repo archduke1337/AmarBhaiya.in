@@ -49,6 +49,7 @@ export const metadata: Metadata = {
   creator: "Amarnath Pandey",
   openGraph: {
     type: "website",
+    url: process.env.NEXT_PUBLIC_APP_URL ?? "https://amarbhaiya.in",
     locale: "en_IN",
     siteName: "amarbhaiya.in",
     title: "amarbhaiya.in — Learn from Bhaiya",

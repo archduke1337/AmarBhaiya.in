@@ -33,7 +33,6 @@ function PasswordInput({ className, ...props }: PasswordInputProps) {
         onClick={() => setShow((v) => !v)}
         aria-label={show ? "Hide password" : "Show password"}
         aria-pressed={show}
-        tabIndex={-1}
         className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground border-transparent bg-transparent shadow-none"
       >
         {show ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}

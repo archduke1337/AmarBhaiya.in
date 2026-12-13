@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Query } from "node-appwrite";
 import {
   ArrowUpRight,
   BarChart3,
@@ -28,6 +29,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { requireRole } from "@/server/appwrite/auth";
+import { APPWRITE_CONFIG } from "@/server/appwrite/config";
+import { createAdminClient } from "@/server/appwrite/server";
 import { CollectionsForm } from "./collections-form";
 import { JsonEditor } from "./json-editor";
 
@@ -106,12 +109,47 @@ const routePreviews: Array<{
   },
 ];
 
+type SiteCopyRow = {
+  key: string;
+  title: string;
+  body: string;
+  payload: string;
+  isPublished: boolean;
+};
+
+/** ADM-05: load current site_copy values so forms preload real content
+ *  instead of example JSON. Failure falls back to empty (example-only)
+ *  placeholders rather than breaking the admin page. */
+async function loadSiteCopyRows(): Promise<SiteCopyRow[]> {
+  try {
+    const { tablesDB } = await createAdminClient();
+    const result = await tablesDB.listRows({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.siteCopy,
+      queries: [Query.limit(100)],
+    });
+    return (result.rows as Array<Record<string, unknown>>).map((row) => ({
+      key: String(row.key ?? ""),
+      title: typeof row.title === "string" ? row.title : "",
+      body: typeof row.body === "string" ? row.body : "",
+      payload: typeof row.payload === "string" ? row.payload : "",
+      isPublished: row.isPublished !== false,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export default async function AdminMarketingPage() {
   await requireRole(["admin"]);
-  const [stats, courses] = await Promise.all([
+  const [stats, courses, existingSiteCopy] = await Promise.all([
     getAdminDashboardStats(),
     getAdminCourses(),
+    loadSiteCopyRows(),
   ]);
+  const siteCopyByKey = new Map(existingSiteCopy.map((row) => [row.key, row]));
+  const collectionsRow = siteCopyByKey.get("home.collections");
+  const announcementRow = siteCopyByKey.get("site.announcement");
   const featuredCount = courses.filter((c) => c.featured === "yes").length;
 
   return (
@@ -339,10 +377,17 @@ export default async function AdminMarketingPage() {
         <CollectionsForm
           upsertSiteCopyFormAction={upsertSiteCopyFormAction}
           defaults={{
-            title: "Curated Learning Packs",
-            payload: collectionsJsonExample,
+            // ADM-05: preload the stored row; example JSON is only a
+            // placeholder-style hint when nothing is saved yet.
+            title: collectionsRow?.title ?? "",
+            payload: collectionsRow?.payload ?? "",
           }}
         />
+        {!collectionsRow && (
+          <p className="border-t border-border/40 px-5 py-2.5 text-[10px] font-semibold text-muted-foreground">
+            No saved collections yet. Example format: {collectionsJsonExample.replace(/\s+/g, " ").slice(0, 160)}…
+          </p>
+        )}
 
         <div className="border-t border-border/40 bg-surface-hover px-5 py-2.5">
           <p className="text-[10px] font-semibold text-muted-foreground">
@@ -372,9 +417,9 @@ export default async function AdminMarketingPage() {
           <JsonEditor
             id="announcement-payload"
             name="payload"
-            defaultValue={announcementJsonExample}
+            defaultValue={announcementRow?.payload ?? ""}
             label="Banner Configuration JSON"
-            placeholder='{"text": "..."}'
+            placeholder={announcementJsonExample}
           />
           <p className="text-[10px] font-semibold text-muted-foreground">
             Fields: text (required), link (optional URL), linkLabel, isDismissible, isActive (set false to hide), backgroundColor (oklch color).
@@ -483,6 +528,33 @@ export default async function AdminMarketingPage() {
               </Badge>
             ))}
           </div>
+
+          {/* ADM-05: live list of rows currently stored, so admins can
+              see what will load/preload before overwriting a key. */}
+          {existingSiteCopy.length > 0 ? (
+            <ul className="mt-4 space-y-1.5" role="list">
+              {existingSiteCopy.map((row) => (
+                <li
+                  key={row.key}
+                  className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-muted-foreground"
+                >
+                  <span className="font-mono font-bold text-foreground/80">{row.key}</span>
+                  <Badge variant="outline" className="text-[10px]">
+                    {row.isPublished ? "Published" : "Draft"}
+                  </Badge>
+                  {row.title && <span>{row.title}</span>}
+                  <span>
+                    {row.payload ? `${row.payload.length} chars of JSON` : "no payload"}
+                    {row.body ? ` · ${row.body.length} chars of body` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-[11px] font-medium text-muted-foreground">
+              No site copy rows loaded — either none are saved yet or the database could not be read.
+            </p>
+          )}
         </div>
       </section>
 

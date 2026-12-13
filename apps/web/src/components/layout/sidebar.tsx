@@ -51,6 +51,7 @@ export function Sidebar({ role, userId }: SidebarProps) {
                   ? "bg-accent/10 text-accent"                    : "text-foreground/60 hover:bg-surface-hover hover:text-foreground/90"
               )}
               title={item.label}
+              aria-label={item.label}
             >
               <Icon
                 className={cn(

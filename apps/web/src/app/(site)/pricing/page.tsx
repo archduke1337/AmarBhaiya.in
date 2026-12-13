@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Check, Sparkles } from "lucide-react";
+import { Query } from "node-appwrite";
 
 import { RetroPanel } from "@/components/marketing/retro-panel";
 import { SectionHeading } from "@/components/marketing/section-heading";
+import { APPWRITE_CONFIG } from "@/server/appwrite/config";
+import { createAdminClient } from "@/server/appwrite/server";
 
 export const metadata: Metadata = {
   title: "Pricing — Free Notes, Courses & Premium",
@@ -12,57 +15,122 @@ export const metadata: Metadata = {
   alternates: { canonical: "/pricing" },
 };
 
-const tiers = [
-  {
-    name: "Notes",
-    tagline: "Free for every student",
-    price: "₹0",
-    per: "forever",
-    cta: { label: "Browse free notes", href: "/notes" },
-    features: [
-      "Chapter-wise notes for Class 6 to 12",
-      "Regularly updated study material",
-      "Blog articles and study guides",
-      "Public community access",
-    ],
-  },
-  {
-    name: "Courses",
-    tagline: "Pay once, own it forever",
-    price: "One-time",
-    per: "per course",
-    cta: { label: "Browse courses", href: "/courses" },
-    featured: true,
-    features: [
-      "Structured video lessons and modules",
-      "Assignments with instructor review",
-      "Progress tracking and certificates",
-      "Course fee shown on each course page",
-    ],
-  },
-  {
-    name: "Premium",
-    tagline: "Everything on the platform",
-    price: "Monthly",
-    per: "subscription",
-    cta: { label: "Learn about access", href: "/faq" },
-    features: [
-      "All premium courses and live sessions",
-      "Full community and moderator support",
-      "Early access to new material",
-      "Cancel anytime — renewals are monthly",
-    ],
-  },
-];
+export const revalidate = 600;
 
-export default function PricingPage() {
+type PricingData = {
+  freeCourseCount: number | null;
+  paidCourseCount: number | null;
+  subscriptionCourseCount: number | null;
+  minPaidPriceInr: number | null;
+};
+
+function formatInr(value: number): string {
+  return `₹${value.toLocaleString("en-IN")}`;
+}
+
+/**
+ * PROD-01: prices/counts come from the live catalogue — never invented.
+ * Any failure (or an empty catalogue) falls back to number-free copy.
+ */
+async function getPricingData(): Promise<PricingData> {
+  const empty: PricingData = {
+    freeCourseCount: null,
+    paidCourseCount: null,
+    subscriptionCourseCount: null,
+    minPaidPriceInr: null,
+  };
+  try {
+    const { tablesDB } = await createAdminClient();
+    const result = await tablesDB.listRows({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.courses,
+      queries: [Query.equal("isPublished", [true]), Query.limit(1000)],
+    });
+    const rows = result.rows as Array<Record<string, unknown>>;
+    if (rows.length === 0) return empty;
+
+    const freeRows = rows.filter((row) => String(row.accessModel ?? "free") === "free");
+    const paidRows = rows.filter(
+      (row) => String(row.accessModel ?? "free") === "paid" && Number(row.price ?? 0) > 0
+    );
+    const subscriptionRows = rows.filter(
+      (row) => String(row.accessModel ?? "") === "subscription"
+    );
+    const paidPrices = paidRows.map((row) => Math.round(Number(row.price ?? 0)));
+
+    return {
+      freeCourseCount: freeRows.length,
+      paidCourseCount: paidRows.length,
+      subscriptionCourseCount: subscriptionRows.length,
+      minPaidPriceInr: paidPrices.length > 0 ? Math.min(...paidPrices) : null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export default async function PricingPage() {
+  const data = await getPricingData();
+
+  const tiers = [
+    {
+      name: "Notes",
+      tagline: "Free for every student",
+      price: "₹0",
+      per: "forever",
+      cta: { label: "Browse free notes", href: "/notes" },
+      features: [
+        "Chapter-wise notes for Class 6 to 12",
+        "Regularly updated study material",
+        "Blog articles and study guides",
+        "Public community access",
+      ],
+    },
+    {
+      name: "Courses",
+      tagline: "Pay once, own it forever",
+      price: data.minPaidPriceInr !== null ? `from ${formatInr(data.minPaidPriceInr)}` : "See each course",
+      per: data.minPaidPriceInr !== null ? "per paid course" : "one-time, per course",
+      cta: { label: "Browse courses", href: "/courses" },
+      featured: true,
+      features: [
+        ...(data.freeCourseCount !== null && data.freeCourseCount > 0
+          ? [`${data.freeCourseCount} free ${data.freeCourseCount === 1 ? "course" : "courses"} available now`]
+          : []),
+        ...(data.paidCourseCount !== null && data.paidCourseCount > 0
+          ? [`${data.paidCourseCount} paid ${data.paidCourseCount === 1 ? "course" : "courses"} — exact fee on each course page`]
+          : []),
+        "Structured video lessons and modules",
+        "Assignments with instructor review",
+        "Progress tracking and certificates",
+        "Course fee shown on each course page",
+      ],
+    },
+    {
+      name: "Premium",
+      tagline: "Everything on the platform",
+      price: "Subscription",
+      per: "included courses",
+      cta: { label: "Browse subscription courses", href: "/courses" },
+      features: [
+        ...(data.subscriptionCourseCount !== null && data.subscriptionCourseCount > 0
+          ? [`${data.subscriptionCourseCount} subscription ${data.subscriptionCourseCount === 1 ? "course" : "courses"} included`]
+          : ["Courses marked as subscription unlock live sessions and full community access"]),
+        "All premium courses and live sessions",
+        "Full community and moderator support",
+        "Early access to new material",
+        "Subscription terms shown before you pay — no hidden charges",
+      ],
+    },
+  ];
+
   return (
     <div className="site-container space-y-12 py-12 sm:py-16 xl:space-y-16 xl:py-20">
       <section className="mx-auto max-w-6xl space-y-6">
         <SectionHeading
           eyebrow="Pricing"
           title="Fair prices, zero surprises"
-          description="Notes stay free. Courses are one-time purchases. Premium unlocks everything for a simple monthly fee. No hidden charges at checkout."
+          description="Notes stay free. Courses are one-time purchases with the fee shown on each course page. Subscription courses are marked as such before you pay. No hidden charges at checkout."
           titleAs="h1"
         />
 

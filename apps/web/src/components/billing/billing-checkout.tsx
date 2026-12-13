@@ -181,7 +181,12 @@ export function BillingCheckout({
           </div>
         ) : (
           <div className="flex gap-2">
+            <label htmlFor="billing-coupon-code" className="sr-only">
+              Coupon code
+            </label>
             <Input
+              id="billing-coupon-code"
+              aria-label="Coupon code"
               placeholder="Enter coupon code"
               value={couponCode}
               onChange={(e) => {

@@ -238,12 +238,21 @@ export interface Payment extends AppwriteRow {
   updatedAt?: string;
 }
 
+export interface WebhookEventRecord extends AppwriteRow {
+  providerRef: string;
+  providerPaymentId?: string;
+  event: string;
+  status?: string;
+  rawPayload?: string;
+  processedAt: string;
+}
+
 export interface Subscription extends AppwriteRow {
   userId: string;
   planId: string;
   planName?: string;
   startDate: string;
-  endDate: string;
+  endDate?: string;
   status: "active" | "expired" | "cancelled";
   paymentId?: string;
 }
@@ -331,6 +340,18 @@ export interface StandaloneResource extends AppwriteRow {
   isPublished: boolean;
   tags: string[];
   createdAt?: string;
+}
+
+// ── Resource Purchases (LMS-11) ─────────────────────────────────────────────
+
+export interface ResourcePurchase extends AppwriteRow {
+  userId: string;
+  resourceId: string;
+  paymentId?: string;
+  amount: number;
+  status: "pending" | "completed" | "failed" | "refunded";
+  providerRef?: string;
+  createdAt: string;
 }
 
 // ── Marketing & Editorial ─────────────────────────────────────────────────
