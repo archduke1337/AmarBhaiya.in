@@ -48,16 +48,23 @@ export async function upsertStudentProfileAction(
 ): Promise<ActionResult> {
   const user = await requireAuth();
 
+  // Distinguish "field absent from the form" (undefined → omit, leave
+  // the stored value untouched) from "field present but cleared by the
+  // user" ("" → write "" so the stored value is actually cleared).
+  // All of these are optional text columns (varchar/text in schema).
+  const optionalTextField = (key: string): string | undefined =>
+    formData.has(key) ? String(formData.get(key) ?? "").trim() : undefined;
+
   const parsed = studentProfileSchema.safeParse({
-    dateOfBirth: String(formData.get("dateOfBirth") ?? "").trim() || undefined,
-    grade: String(formData.get("grade") ?? "").trim() || undefined,
-    school: String(formData.get("school") ?? "").trim() || undefined,
-    hobby: String(formData.get("hobby") ?? "").trim() || undefined,
-    bio: String(formData.get("bio") ?? "").trim() || undefined,
-    guardianName: String(formData.get("guardianName") ?? "").trim() || undefined,
-    guardianPhone: String(formData.get("guardianPhone") ?? "").trim() || undefined,
-    city: String(formData.get("city") ?? "").trim() || undefined,
-    state: String(formData.get("state") ?? "").trim() || undefined,
+    dateOfBirth: optionalTextField("dateOfBirth"),
+    grade: optionalTextField("grade"),
+    school: optionalTextField("school"),
+    hobby: optionalTextField("hobby"),
+    bio: optionalTextField("bio"),
+    guardianName: optionalTextField("guardianName"),
+    guardianPhone: optionalTextField("guardianPhone"),
+    city: optionalTextField("city"),
+    state: optionalTextField("state"),
   });
 
   if (!parsed.success) return actionError("Invalid profile data.");
@@ -70,8 +77,12 @@ export async function upsertStudentProfileAction(
 
     const data: Record<string, unknown> = {
       userId: user.$id,
-      ...parsed.data,
     };
+    for (const [key, value] of Object.entries(parsed.data)) {
+      if (value !== undefined) {
+        data[key] = value;
+      }
+    }
 
     if (existing) {
       await tablesDB.updateRow({
@@ -213,6 +224,7 @@ export type BillingPaymentRecord = {
   status: string;
   method: string;
   providerRef: string;
+  couponCode: string;
   createdAt: string;
 };
 
@@ -298,6 +310,7 @@ export async function getBillingPaymentHistory(): Promise<BillingPaymentRecord[]
         status: String(row.status ?? "pending"),
         method: String(row.method ?? "unknown"),
         providerRef: String(row.providerRef ?? row.$id),
+        couponCode: String(row.couponCode ?? "").trim(),
         createdAt: String(row.createdAt ?? row.$createdAt ?? ""),
       };
     });

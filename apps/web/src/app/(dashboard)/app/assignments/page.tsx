@@ -27,6 +27,7 @@ type StudentAssignment = {
   title: string;
   description: string;
   dueDate: string;
+  isPastDue: boolean;
   submitted: boolean;
   submittedAt: string;
   gradedAt: string;
@@ -97,6 +98,8 @@ async function getStudentAssignments(
 
   return assignmentRows.map((row) => {
     const submission = latestSubmissionByAssignmentId.get(row.$id);
+    const dueDate = String(row.dueDate ?? "");
+    const dueTime = dueDate ? new Date(dueDate).getTime() : NaN;
 
     return {
       id: row.$id,
@@ -106,7 +109,8 @@ async function getStudentAssignments(
         courseTitleById.get(String(row.courseId ?? "")) ?? "Course",
       title: String(row.title ?? "Assignment"),
       description: String(row.description ?? ""),
-      dueDate: String(row.dueDate ?? ""),
+      dueDate,
+      isPastDue: Number.isFinite(dueTime) && Date.now() > dueTime,
       submitted: Boolean(submission),
       submittedAt: String(submission?.submittedAt ?? ""),
       gradedAt: String(submission?.gradedAt ?? ""),
@@ -155,7 +159,7 @@ export default async function StudentAssignmentsPage() {
                 Submission desk
               </p>
               <p className="text-sm font-medium leading-7 text-foreground/80">
-                File upload karne se pehle name, subject, aur pages ek baar check kar lo. Re-submit karoge toh old file replace ho jayegi.
+                File upload karne se pehle name, subject, aur pages ek baar check kar lo. Grade milne se pehle re-submit karoge toh old file replace ho jayegi; grade milne ke baad resubmit nahi hoga — instructor se contact karna padega. Due date ke baad submissions band ho jate hain.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -192,7 +196,9 @@ export default async function StudentAssignmentsPage() {
                       {a.dueDate && (
                         <Badge variant="outline" className="shrink-0">
                           <Clock className="size-3" />
-                          Due: {new Date(a.dueDate).toLocaleDateString("en-IN")}
+                          {a.isPastDue
+                            ? `Closed · was due ${new Date(a.dueDate).toLocaleDateString("en-IN")}`
+                            : `Due: ${new Date(a.dueDate).toLocaleDateString("en-IN")}`}
                         </Badge>
                       )}
                     </div>
@@ -204,7 +210,14 @@ export default async function StudentAssignmentsPage() {
                     )}
                   </div>
 
-                  {/* Submit form */}
+                  {/* Submit form — closed once the due date has passed (LMS-04) */}
+                  {a.isPastDue ? (
+                    <div className="border-t-2 border-border px-5 py-4">
+                      <p className="text-sm font-semibold text-muted-foreground">
+                        Submission deadline has passed — submissions are closed for this assignment. Instructor se contact karo agar extension chahiye.
+                      </p>
+                    </div>
+                  ) : (
                   <form action={submitAssignmentFormAction}
                     className="grid gap-3 border-t-2 border-border px-5 py-4 sm:grid-cols-[1fr_auto] sm:items-center"
                     encType="multipart/form-data"
@@ -230,6 +243,7 @@ export default async function StudentAssignmentsPage() {
                       Max {Math.round(ASSIGNMENT_SUBMISSION_MAX_BYTES / (1024 * 1024))} MB · Accepted: {acceptedAssignmentFileTypes}
                     </p>
                   </form>
+                  )}
                 </div>
               ))}
             </section>

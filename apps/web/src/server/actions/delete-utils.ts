@@ -197,6 +197,11 @@ async function collectLessonDeletePlan({
           tableId: APPWRITE_CONFIG.tables.courseComments,
           rowId: row.$id,
         })),
+        // LMS-03 cascade note: progress rows for the deleted lesson
+        // are removed here. Callers (deleteLesson/deleteModule in
+        // delete.ts) MUST recompute course enrollments afterwards via
+        // recomputeProgressForCourseEnrollments, otherwise cached
+        // completedLessons/progress/status stay stale.
         ...lessonProgressRows.map((row) => ({
           tableId: APPWRITE_CONFIG.tables.progress,
           rowId: row.$id,

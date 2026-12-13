@@ -107,7 +107,45 @@ export async function userCanManageCourseResource(
   };
 }
 
-export async function userHasCourseAccess({
+export type CourseEntitlement = {
+  /** User may open the (optionally lesson-scoped) content. */
+  canAccess: boolean;
+  /**
+   * User may record lesson completion. Excludes preview-only access:
+   * free course, qualifying enrollment, or (for subscription courses)
+   * an active subscription / legacy paid enrollment.
+   */
+  canComplete: boolean;
+  hasActiveEnrollment: boolean;
+  hasActiveSubscription: boolean;
+  isFreeCourse: boolean;
+  isPreviewLesson: boolean;
+};
+
+const DENIED_ENTITLEMENT: CourseEntitlement = {
+  canAccess: false,
+  canComplete: false,
+  hasActiveEnrollment: false,
+  hasActiveSubscription: false,
+  isFreeCourse: false,
+  isPreviewLesson: false,
+};
+
+/**
+ * Single source of truth for course entitlement (LMS-01).
+ *
+ * Access model rules:
+ * - "free": anyone authenticated can access and complete.
+ * - "paid": requires an active enrollment row.
+ * - "subscription": requires an active subscription OR a legacy paid
+ *   enrollment (enrollment.accessModel === "paid" with a paymentId),
+ *   for users who bought in before the subscription model. A plain
+ *   active enrollment row alone does NOT qualify for subscription
+ *   courses.
+ * - Preview lessons (isFree / isFreePreview on the lesson) grant
+ *   `canAccess` only, never `canComplete`.
+ */
+export async function resolveEntitlement({
   courseId,
   userId,
   lessonId,
@@ -115,26 +153,37 @@ export async function userHasCourseAccess({
   courseId: string;
   userId: string;
   lessonId?: string;
-}): Promise<boolean> {
+}): Promise<CourseEntitlement> {
   const course = await getCourseRow(courseId);
   if (!course) {
-    return false;
+    return { ...DENIED_ENTITLEMENT };
   }
 
-  if (course.isPublished === false) {
-    return false;
+  // Fail-closed (AUTH-07): only an explicit `isPublished === true` grants
+  // access. Legacy rows missing the flag are treated as unpublished —
+  // they need a backfill to `isPublished: true` to become visible again.
+  if (course.isPublished !== true) {
+    return { ...DENIED_ENTITLEMENT };
   }
 
   let lesson: AnyRow | null = null;
   if (lessonId) {
     lesson = await getLessonRow(lessonId);
     if (!lesson || String(lesson.courseId ?? "") !== courseId) {
-      return false;
+      return { ...DENIED_ENTITLEMENT };
     }
   }
 
+  const accessModel = String(course.accessModel ?? "free");
+  const isFreeCourse = accessModel === "free";
+  const isPreviewLesson = lesson
+    ? Boolean(lesson.isFree) || Boolean(lesson.isFreePreview)
+    : false;
+
   const { tablesDB } = await createAdminClient();
 
+  let hasActiveEnrollment = false;
+  let hasLegacyPaidEnrollment = false;
   try {
     const enrollments = await tablesDB.listRows({
       databaseId: APPWRITE_CONFIG.databaseId,
@@ -146,21 +195,26 @@ export async function userHasCourseAccess({
       ],
     });
 
-    const hasActiveEnrollment = enrollments.rows.some((row) => isActiveEnrollmentRow(row as AnyRow));
-
-    if (hasActiveEnrollment) {
-      return true;
-    }
+    hasActiveEnrollment = enrollments.rows.some((row) =>
+      isActiveEnrollmentRow(row as AnyRow)
+    );
+    hasLegacyPaidEnrollment = enrollments.rows.some((row) => {
+      const candidate = row as AnyRow;
+      return (
+        isActiveEnrollmentRow(candidate) &&
+        // "paid" (current writers) or legacy "subscription" rows that carry a
+        // real paymentId (pre-PAY-06 writers) — both prove a completed purchase.
+        (String(candidate.accessModel ?? "") === "paid" ||
+          String(candidate.accessModel ?? "") === "subscription") &&
+        String(candidate.paymentId ?? "").trim().length > 0
+      );
+    });
   } catch {
     // Continue to public-access checks below.
   }
 
-  if (String(course.accessModel ?? "free") === "free") {
-    return true;
-  }
-
-  // Subscription-gated courses: check active subscription
-  if (String(course.accessModel ?? "") === "subscription") {
+  let hasActiveSubscription = false;
+  if (accessModel === "subscription") {
     try {
       const subs = await tablesDB.listRows({
         databaseId: APPWRITE_CONFIG.databaseId,
@@ -171,24 +225,45 @@ export async function userHasCourseAccess({
           Query.limit(10),
         ],
       });
-      const hasActiveSub = subs.rows.some((row) => {
+      hasActiveSubscription = subs.rows.some((row) => {
         const r = row as AnyRow;
         if (String(r.status ?? "") !== "active") return false;
         if (!r.endDate) return true;
         const end = new Date(String(r.endDate));
         return !Number.isNaN(end.getTime()) && end > new Date();
       });
-      if (hasActiveSub) return true;
     } catch {
       // fall through to lesson preview check
     }
   }
 
-  if (lesson) {
-    if (Boolean(lesson.isFree) || Boolean(lesson.isFreePreview)) {
-      return true;
-    }
-  }
+  const hasQualifyingEnrollment =
+    accessModel === "subscription"
+      ? hasActiveSubscription || hasLegacyPaidEnrollment
+      : hasActiveEnrollment;
 
-  return false;
+  const canComplete = isFreeCourse || hasQualifyingEnrollment;
+  const canAccess = canComplete || isPreviewLesson;
+
+  return {
+    canAccess,
+    canComplete,
+    hasActiveEnrollment,
+    hasActiveSubscription,
+    isFreeCourse,
+    isPreviewLesson,
+  };
+}
+
+export async function userHasCourseAccess({
+  courseId,
+  userId,
+  lessonId,
+}: {
+  courseId: string;
+  userId: string;
+  lessonId?: string;
+}): Promise<boolean> {
+  const entitlement = await resolveEntitlement({ courseId, userId, lessonId });
+  return entitlement.canAccess;
 }

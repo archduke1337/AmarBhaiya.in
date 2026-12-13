@@ -17,6 +17,8 @@ type QuizFormProps = {
   passMark: number;
   timeLimit: number;
   questions: Question[];
+  /** Signed timed-quiz start token from the server page (LMS-07). */
+  startToken?: string;
   submitAction: (formData: FormData) => Promise<ActionResult>;
 };
 
@@ -26,9 +28,11 @@ export function QuizForm({
   passMark,
   timeLimit,
   questions,
+  startToken,
   submitAction,
 }: QuizFormProps) {
   const [submitted, setSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   return (
     <div className="flex flex-col gap-6">
@@ -50,11 +54,36 @@ export function QuizForm({
       <form
         action={async (formData) => {
           setSubmitted(true);
-          await submitAction(formData);
+          setSubmitError(null);
+          try {
+            const result = await submitAction(formData);
+            // LMS-07: a failed submission must not brick the form —
+            // re-enable it and show the server error so the student
+            // can fix answers / reload for a fresh timed token.
+            if (result && !result.success) {
+              setSubmitted(false);
+              setSubmitError(result.error || "Submission failed. Please try again.");
+            }
+          } catch {
+            setSubmitted(false);
+            setSubmitError("Submission failed. Please check your connection and try again.");
+          }
         }}
         className="flex flex-col gap-5"
       >
         <input type="hidden" name="quizId" value={quizId} />
+        {startToken ? (
+          <input type="hidden" name="startToken" value={startToken} />
+        ) : null}
+
+        {submitError ? (
+          <p
+            role="alert"
+            className="rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-semibold text-destructive"
+          >
+            {submitError}
+          </p>
+        ) : null}
 
         {questions.map((q, i) => (
           <fieldset

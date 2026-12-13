@@ -61,6 +61,7 @@ export default async function TakeQuizPage({ params }: PageProps) {
         quizTitle={quiz.title}
         passMark={quiz.passMark}
         timeLimit={quiz.timeLimit}
+        startToken={quiz.startToken}
         questions={clientQuestions}
         submitAction={submitQuizAttemptAction}
       />

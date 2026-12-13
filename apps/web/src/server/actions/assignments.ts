@@ -68,7 +68,17 @@ export async function createAssignmentAction(
   const lessonId = String(formData.get("lessonId") ?? "");
   const title = String(formData.get("title") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
-  const dueDate = String(formData.get("dueDate") ?? "");
+  const dueDateRaw = String(formData.get("dueDate") ?? "").trim();
+
+  // LMS-04: a supplied due date must parse as a real date; store ISO.
+  let dueDate = "";
+  if (dueDateRaw) {
+    const parsedDueDate = new Date(dueDateRaw);
+    if (Number.isNaN(parsedDueDate.getTime())) {
+      return actionError("Invalid due date");
+    }
+    dueDate = parsedDueDate.toISOString();
+  }
 
   if (!courseId || !title) {
     return actionError("Course ID and title are required");
@@ -101,7 +111,7 @@ export async function createAssignmentAction(
         lessonId: lessonId || "",
         title,
         description,
-        dueDate: dueDate || "",
+        dueDate,
       },
     });
 

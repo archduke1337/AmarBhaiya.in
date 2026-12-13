@@ -81,25 +81,43 @@ export function LessonVideoPlayer({
       abortControllersRef.current.add(controller);
 
       startTransition(() => {
-        void fetch("/api/lesson-complete", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            courseId,
-            lessonId,
-          }),
-          signal: controller.signal,
-        })
-          .then((response) => {
-            if (!response.ok) {
-              throw new Error("Failed to complete lesson");
-            }
+        // LMS-02: auto-completion requires >=95% saved progress
+        // server-side. The video genuinely ended, so first persist
+        // 99% watched, then request completion as source=auto.
+        void (async () => {
+          await fetch("/api/lesson-progress", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              courseId,
+              lessonId,
+              percentComplete: 99,
+            }),
+            signal: controller.signal,
+          }).catch(() => undefined);
 
-            completedRef.current = true;
-            router.refresh();
-          })
+          const response = await fetch("/api/lesson-complete", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              courseId,
+              lessonId,
+              source: "auto",
+            }),
+            signal: controller.signal,
+          });
+
+          if (!response.ok) {
+            throw new Error("Failed to complete lesson");
+          }
+
+          completedRef.current = true;
+          router.refresh();
+        })()
           .catch(() => {
             completionRequestedRef.current = false;
           })

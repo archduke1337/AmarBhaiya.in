@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { completeLessonForUser } from "@/server/actions/progress";
-import { userHasCourseAccess } from "@/server/appwrite/access";
+import { resolveEntitlement } from "@/server/appwrite/access";
 import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
 
 import { getApiUser } from "@/server/appwrite/api-auth";
@@ -12,6 +12,10 @@ export const runtime = "nodejs";
 const lessonCompleteSchema = z.object({
   courseId: z.string().trim().min(1),
   lessonId: z.string().trim().min(1),
+  // LMS-02: the API never accepts "manual" — that bypass is reserved
+  // for the explicit button form action. Auto/api completions require
+  // >=95% saved watched progress (enforced in completeLessonForUser).
+  source: z.enum(["auto", "api"]).default("auto"),
 });
 
 export async function POST(request: Request) {
@@ -35,14 +39,16 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
   }
 
-  const { courseId, lessonId } = parsed.data;
-  const hasAccess = await userHasCourseAccess({
+  const { courseId, lessonId, source } = parsed.data;
+  // LMS-01: completion requires canComplete entitlement, not mere
+  // (preview) access.
+  const entitlement = await resolveEntitlement({
     courseId,
     userId: user.$id,
     lessonId,
   });
 
-  if (!hasAccess) {
+  if (!entitlement.canComplete) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -50,6 +56,7 @@ export async function POST(request: Request) {
     courseId,
     lessonId,
     userId: user.$id,
+    source,
   });
 
   if (!result.success) {

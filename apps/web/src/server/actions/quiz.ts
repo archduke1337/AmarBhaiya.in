@@ -1,5 +1,6 @@
 "use server";
 
+import { createQuizStartToken, verifyQuizStartToken } from "@/server/quiz-token";
 import { ID, Query } from "node-appwrite";
 import { revalidatePath } from "next/cache";
 
@@ -48,6 +49,42 @@ async function getQuizQuestionRows(
   ]);
 }
 
+// ── Attempt limits & timed-quiz tokens (LMS-07) ─────────────────────────────
+
+/**
+ * There is no maxAttempts column in the quizzes schema yet, so the
+ * limit is read from the quiz row's `maxAttempts` field when present
+ * and otherwise falls back to this default. STAKEHOLDER NUMBER:
+ * confirm the intended default (and whether 0 should mean unlimited,
+ * as implemented here) before adding a real column.
+ */
+const DEFAULT_QUIZ_MAX_ATTEMPTS = 3;
+
+function resolvePassMark(quiz: AnyRow): number {
+  const parsed = Number(quiz.passMark ?? 60);
+  if (!Number.isFinite(parsed)) {
+    return 60;
+  }
+  return Math.min(100, Math.max(0, parsed));
+}
+
+function resolveMaxAttempts(quiz: AnyRow): number {
+  const raw = quiz.maxAttempts;
+  if (raw === undefined || raw === null || raw === "") {
+    return DEFAULT_QUIZ_MAX_ATTEMPTS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_QUIZ_MAX_ATTEMPTS;
+  }
+  // 0 means "no attempt limit" (same convention as timeLimit 0).
+  if (parsed <= 0) {
+    return 0;
+  }
+  return Math.floor(parsed);
+}
+
+
 // ── Types ───────────────────────────────────────────────────────────────────
 
 export type QuizSummary = {
@@ -58,6 +95,11 @@ export type QuizSummary = {
   passMark: number;
   timeLimit: number;
   questionCount: number;
+  /**
+   * Signed timed-quiz start token (LMS-07). Only populated by
+   * getQuizWithQuestions when timeLimit > 0; submit verifies it.
+   */
+  startToken?: string;
 };
 
 export type QuizQuestionItem = {
@@ -223,15 +265,20 @@ export async function getQuizWithQuestions(quizId: string): Promise<{
       (role === "instructor" &&
         (await userCanManageCourse(String(quiz.courseId ?? ""), role, user.$id)));
 
+    const timeLimitRaw = Number(quiz.timeLimit ?? 0);
+    const timeLimit = Number.isFinite(timeLimitRaw) && timeLimitRaw > 0 ? timeLimitRaw : 0;
+
     return {
       quiz: {
         id: quiz.$id,
         lessonId: String(quiz.lessonId ?? ""),
         courseId: String(quiz.courseId ?? ""),
         title: String(quiz.title ?? "Quiz"),
-        passMark: Number(quiz.passMark ?? 60),
-        timeLimit: Number(quiz.timeLimit ?? 0),
+        passMark: resolvePassMark(quiz),
+        timeLimit,
         questionCount: questionRows.length,
+        startToken:
+          timeLimit > 0 ? createQuizStartToken(quiz.$id, user.$id) : undefined,
       },
       questions: questionRows.map((q) => {
         return {
@@ -272,8 +319,8 @@ export async function getCourseQuizzes(
         lessonId: String(q.lessonId ?? ""),
         courseId: String(q.courseId ?? ""),
         title: String(q.title ?? "Quiz"),
-        passMark: Number(q.passMark ?? 60),
-        timeLimit: Number(q.timeLimit ?? 0),
+        passMark: resolvePassMark(q),
+        timeLimit: Number.isFinite(Number(q.timeLimit ?? 0)) ? Number(q.timeLimit ?? 0) : 0,
         questionCount: 0, // Not fetched here for performance
       };
     });
@@ -308,25 +355,82 @@ export async function submitQuizAttemptAction(
     return actionError("This quiz has no questions.");
   }
 
-  let passMark = 60;
-  try {
-    passMark = Number(quiz.passMark ?? 60);
-  } catch {
-    // Use default
-  }
+  const passMark = resolvePassMark(quiz);
 
   const answers: string[] = [];
   let correct = 0;
+  let unanswered = 0;
 
   for (const question of questions) {
     const answer = String(formData.get(`answer_${question.$id}`) ?? "");
     answers.push(answer);
+
+    if (answer.trim().length === 0) {
+      unanswered++;
+    }
 
     if (
       answer.toLowerCase().trim() ===
       String(question.correctAnswer ?? "").toLowerCase().trim()
     ) {
       correct++;
+    }
+  }
+
+  // LMS-07: every question must be answered; no attempt is persisted
+  // for incomplete submissions.
+  if (unanswered > 0) {
+    return actionError(
+      `Please answer all questions — ${unanswered} unanswered.`
+    );
+  }
+
+  // LMS-07: enforce the attempt limit (quiz.maxAttempts if present,
+  // else the documented default) against already-recorded attempts.
+  const maxAttempts = resolveMaxAttempts(quiz);
+  if (maxAttempts > 0) {
+    try {
+      const existingAttempts = await tablesDB.listRows({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.quizAttempts,
+        queries: [
+          Query.equal("quizId", [quizId]),
+          Query.equal("userId", [user.$id]),
+          Query.limit(1),
+        ],
+      });
+      // listRows `total` counts all matches; fall back to the page
+      // length if a backend does not populate it.
+      const attemptCount =
+        typeof existingAttempts.total === "number"
+          ? existingAttempts.total
+          : existingAttempts.rows.length;
+      if (attemptCount >= maxAttempts) {
+        return actionError(
+          `You have reached the maximum of ${maxAttempts} attempts for this quiz.`
+        );
+      }
+    } catch {
+      // If counting fails, do not record an attempt we cannot verify
+      // against the limit — surface a retryable error instead.
+      return actionError("Could not verify your previous attempts. Please try again.");
+    }
+  }
+
+  // LMS-07: timed quizzes require the signed start token issued by
+  // the quiz page; elapsed time is checked server-side (+ grace).
+  const timeLimitRaw = Number(quiz.timeLimit ?? 0);
+  const timeLimit =
+    Number.isFinite(timeLimitRaw) && timeLimitRaw > 0 ? timeLimitRaw : 0;
+  if (timeLimit > 0) {
+    const tokenError = verifyQuizStartToken({
+      token: String(formData.get("startToken") ?? ""),
+      quizId,
+      userId: user.$id,
+      timeLimitMinutes: timeLimit,
+    });
+    if (tokenError) {
+      return actionError(tokenError);
     }
   }
 
@@ -359,7 +463,7 @@ export async function submitQuizAttemptAction(
           ? `Score ${score}% · Pass mark ${passMark}%`
           : `Score ${score}% · Pass mark ${passMark}% · Review the quiz and try again.`,
         link: `/app/quiz/${quizId}`,
-      });
+      }, tablesDB);
     } catch {
       // Keep the saved attempt even if notification delivery fails.
     }

@@ -10,6 +10,7 @@ import { createAdminClient } from "@/server/appwrite/server";
 import { getCourseDetailPaths } from "@/lib/utils/cache-paths";
 import { listAllRows } from "@/server/appwrite/row-pagination";
 import { userCanManageCourse } from "@/server/appwrite/access";
+import { recomputeProgressForCourseEnrollments } from "@/server/appwrite/progress";
 import { parseBoolean, parseInteger } from "@/lib/utils/form-parsers";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
 import { revalidateEach } from "@/lib/utils/revalidate";
@@ -195,6 +196,17 @@ export async function createCurriculumLessonAction(formData: FormData): Promise<
 
   await updateCourseLessonStats(tablesDB, parsed.data.courseId);
 
+  // LMS-03: a new lesson changes every enrollment's denominator —
+  // recompute (bounded) so cached progress cannot stay at a stale 100%.
+  try {
+    await recomputeProgressForCourseEnrollments(tablesDB, parsed.data.courseId);
+  } catch (error) {
+    console.error(
+      "[Curriculum] enrollment progress recompute failed after lesson create",
+      error instanceof Error ? error.message : error
+    );
+  }
+
   revalidateCourseEditorPaths(parsed.data.courseId);
   revalidateCourseAudiencePaths(parsed.data.courseId, String(course.slug ?? ""));
 
@@ -320,6 +332,17 @@ export async function updateCurriculumLessonAction(formData: FormData): Promise<
     });
 
     await updateCourseLessonStats(tablesDB, parsed.data.courseId);
+
+    // LMS-03: keep denormalized enrollment progress in step with
+    // curriculum edits (bounded recompute; failures are non-fatal).
+    try {
+      await recomputeProgressForCourseEnrollments(tablesDB, parsed.data.courseId);
+    } catch (error) {
+      console.error(
+        "[Curriculum] enrollment progress recompute failed after lesson update",
+        error instanceof Error ? error.message : error
+      );
+    }
 
     revalidateCourseEditorPaths(parsed.data.courseId);
     revalidateCourseAudiencePaths(parsed.data.courseId, String(course.slug ?? ""));

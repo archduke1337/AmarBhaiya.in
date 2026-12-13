@@ -5,7 +5,12 @@ import { revalidatePath } from "next/cache";
 
 import { requireAuth } from "@/server/appwrite/auth";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
-import { upsertLessonProgressRow } from "@/server/appwrite/progress";
+import { resolveEntitlement } from "@/server/appwrite/access";
+import {
+  findLessonProgressRow,
+  recomputeEnrollmentProgress,
+  upsertLessonProgressRow,
+} from "@/server/appwrite/progress";
 import { isActiveEnrollmentRow } from "@/server/appwrite/dashboard-data/internal";
 import { listAllRows } from "@/server/appwrite/row-pagination";
 import { createAdminClient } from "@/server/appwrite/server";
@@ -18,14 +23,27 @@ function isCompletedProgressRow(row: Record<string, unknown>): boolean {
   return typeof row.completedAt === "string" && row.completedAt.trim().length > 0;
 }
 
+/**
+ * How completion was triggered (LMS-02):
+ * - "manual": explicit "Mark as complete" button — allowed regardless
+ *   of watched percent.
+ * - "auto": video-ended auto-complete — requires >=95% watched.
+ * - "api": programmatic API completion — requires >=95% watched.
+ */
+export type LessonCompletionSource = "manual" | "auto" | "api";
+
+const MIN_WATCHED_PERCENT_FOR_AUTO_COMPLETE = 95;
+
 export async function completeLessonForUser({
   courseId,
   lessonId,
   userId,
+  source = "api",
 }: {
   courseId: string;
   lessonId: string;
   userId: string;
+  source?: LessonCompletionSource;
 }): Promise<ActionResult> {
   if (!courseId || !lessonId || !userId) {
     return actionError("Missing course or lesson ID");
@@ -65,8 +83,38 @@ export async function completeLessonForUser({
       return actionError("Course is not available");
     }
 
-    const courseIsFree = String(course.accessModel ?? "free") === "free";
     const completionTimestamp = new Date().toISOString();
+
+    // LMS-01: entitlement (free course, qualifying enrollment, or — for
+    // subscription courses — active subscription / legacy paid enrollment).
+    // Preview-only access can watch but cannot complete.
+    const entitlement = await resolveEntitlement({ courseId, userId, lessonId });
+    if (!entitlement.canComplete) {
+      return actionError("Enrollment required");
+    }
+
+    // LMS-02: auto/api completion requires the lesson to have actually
+    // been watched (>=95% saved progress). The manual button is an
+    // explicit user action and may complete at any percent. Already
+    // completed lessons stay idempotent regardless of source.
+    const existingProgress = await findLessonProgressRow(tablesDB, {
+      userId,
+      lessonId,
+      courseId,
+    });
+    const existingPercent = Number(existingProgress?.percentComplete ?? 0);
+    const alreadyCompletedBefore =
+      typeof existingProgress?.completedAt === "string" &&
+      existingProgress.completedAt.trim().length > 0;
+    if (
+      source !== "manual" &&
+      !alreadyCompletedBefore &&
+      !(Number.isFinite(existingPercent) && existingPercent >= MIN_WATCHED_PERCENT_FOR_AUTO_COMPLETE)
+    ) {
+      return actionError(
+        `Lesson must be at least ${MIN_WATCHED_PERCENT_FOR_AUTO_COMPLETE}% watched before it can be marked complete`
+      );
+    }
 
     const enrollments = await tablesDB.listRows({
       databaseId: APPWRITE_CONFIG.databaseId,
@@ -74,16 +122,13 @@ export async function completeLessonForUser({
       queries: [
         Query.equal("courseId", [courseId]),
         Query.equal("userId", [userId]),
-        Query.limit(1),
+        Query.limit(10),
       ],
     });
 
     const enrollmentRow = enrollments.rows.find((row) =>
       isActiveEnrollmentRow(row as AnyRow)
     ) as AnyRow | undefined;
-    if (!enrollmentRow && !courseIsFree) {
-      return actionError("Enrollment required");
-    }
 
     const progressWrite = await upsertLessonProgressRow(tablesDB, {
       userId,
@@ -97,53 +142,43 @@ export async function completeLessonForUser({
       return actionSuccess();
     }
 
+    // LMS-02: log every new completion for audit / support tracing.
+    console.info(
+      JSON.stringify({
+        event: "lesson_completed",
+        userId,
+        courseId,
+        lessonId,
+        source,
+        completedAt: completionTimestamp,
+      })
+    );
+
     if (!enrollmentRow) {
       revalidatePath(`/app/learn/${courseId}/${lessonId}`);
       return actionSuccess();
     }
 
-    const [lessonRows, progressRows] = await Promise.all([
-      listAllRows<AnyRow>(tablesDB, APPWRITE_CONFIG.tables.lessons, [
-        Query.equal("courseId", [courseId]),
-      ]),
-      listAllRows<AnyRow>(tablesDB, APPWRITE_CONFIG.tables.progress, [
-        Query.equal("courseId", [courseId]),
-        Query.equal("userId", [userId]),
-      ]),
-    ]);
-
-    const totalLessons = lessonRows.length;
-    const completedLessons = progressRows
-      .filter((row) => isCompletedProgressRow(row)).length;
-    const progressPercent =
-      totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
-
-    const updateData: Record<string, unknown> = {
-      completedLessons,
-      progress: progressPercent,
-    };
-
-    if (progressPercent >= 100) {
-      updateData.completedAt = completionTimestamp;
-      updateData.status = "completed";
-    }
-
-    await tablesDB.updateRow({
-      databaseId: APPWRITE_CONFIG.databaseId,
-      tableId: APPWRITE_CONFIG.tables.enrollments,
-      rowId: enrollmentRow.$id,
-      data: updateData,
-    });
+    // LMS-03: recompute denormalized enrollment progress from live
+    // lessons (single shared definition).
+    const recomputed = await recomputeEnrollmentProgress(tablesDB, enrollmentRow);
 
     if (
-      progressPercent >= 100 &&
+      recomputed.progress >= 100 &&
+      recomputed.totalLessons > 0 &&
       String(enrollmentRow.status ?? "active") !== "completed"
     ) {
       try {
-        const { issueCertificateAction } = await import("./certificate");
+        const { _issueCertificate } = await import("./certificate");
         const certificateFormData = new FormData();
         certificateFormData.set("courseId", courseId);
-        await issueCertificateAction(certificateFormData);
+        const certificateResult = await _issueCertificate(certificateFormData);
+        if (!certificateResult.ok) {
+          console.error(
+            "[CompleteLesson] certificate auto-issue failed (non-blocking)",
+            { courseId, userId, error: certificateResult.error }
+          );
+        }
       } catch (certError) {
         console.error("Failed to auto-generate certificate:", certError);
       }
@@ -177,7 +212,12 @@ export async function markLessonCompleteAction(
     const user = await requireAuth();
     const courseId = String(formData.get("courseId") ?? "");
     const lessonId = String(formData.get("lessonId") ?? "");
-    return await completeLessonForUser({ courseId, lessonId, userId: user.$id });
+    // This form action backs the explicit "Mark as complete" button
+    // (hidden source=manual field in the learn page). Anything else is
+    // treated as a strict api completion.
+    const source: LessonCompletionSource =
+      String(formData.get("source") ?? "manual") === "manual" ? "manual" : "api";
+    return await completeLessonForUser({ courseId, lessonId, userId: user.$id, source });
   } catch (error) {
     return actionError(error instanceof Error ? error.message : "Unexpected error");
   }
@@ -208,9 +248,17 @@ export async function getCourseProgress(
       ]),
     ]);
 
-    const completedLessonIds = progressRows
-      .filter((row) => isCompletedProgressRow(row))
-      .map((row) => String(row.lessonId ?? ""));
+    // LMS-03: intersect with live lessons so deleted lessons cannot
+    // inflate this user's completion (matches recomputeEnrollmentProgress).
+    const liveLessonIds = new Set(lessonRows.map((row) => row.$id));
+    const completedLessonIds = Array.from(
+      new Set(
+        progressRows
+          .filter((row) => isCompletedProgressRow(row))
+          .map((row) => String(row.lessonId ?? ""))
+          .filter((lessonId) => lessonId.length > 0 && liveLessonIds.has(lessonId))
+      )
+    );
 
     const percent =
       lessonRows.length > 0

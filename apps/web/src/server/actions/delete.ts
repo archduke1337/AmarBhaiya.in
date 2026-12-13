@@ -7,9 +7,11 @@ import { requireRole } from "@/server/appwrite/auth";
 import { userCanManageCourse } from "@/server/appwrite/access";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { executeDeletePlan, mergeDeletePlans } from "@/server/appwrite/delete-plan";
+import { recomputeProgressForCourseEnrollments } from "@/server/appwrite/progress";
 import { createAdminClient } from "@/server/appwrite/server";
 import { getCourseDetailPaths } from "@/lib/utils/cache-paths";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
+import { writeAuditLog } from "@/server/audit";
 import {
   getRowById,
   listAllRows,
@@ -248,6 +250,18 @@ export async function deleteModuleAction(formData: FormData): Promise<ActionResu
   }
   await syncCourseLessonStats(tablesDB, courseId);
 
+  // LMS-03: the cascade deleted progress rows for this module's
+  // lessons; recompute (bounded) so enrollments don't keep stale
+  // completedLessons/progress/status from the removed lessons.
+  try {
+    await recomputeProgressForCourseEnrollments(tablesDB, courseId);
+  } catch (error) {
+    console.error(
+      "[Delete] enrollment progress recompute failed after module delete",
+      error instanceof Error ? error.message : error
+    );
+  }
+
   revalidatePath("/app");
   revalidatePath("/app/assignments");
   revalidatePath("/app/quizzes");
@@ -295,6 +309,17 @@ export async function deleteLessonAction(formData: FormData): Promise<ActionResu
   }
   await syncCourseLessonStats(tablesDB, courseId);
 
+  // LMS-03: the cascade deleted this lesson's progress rows;
+  // recompute (bounded) so enrollments converge on live lessons.
+  try {
+    await recomputeProgressForCourseEnrollments(tablesDB, courseId);
+  } catch (error) {
+    console.error(
+      "[Delete] enrollment progress recompute failed after lesson delete",
+      error instanceof Error ? error.message : error
+    );
+  }
+
   revalidatePath("/app");
   revalidatePath("/app/assignments");
   revalidatePath("/app/quizzes");
@@ -312,7 +337,7 @@ export async function deleteLessonAction(formData: FormData): Promise<ActionResu
 }
 
 export async function deleteCategoryAction(formData: FormData): Promise<ActionResult> {
-  await requireRole(["admin"]);
+  const { user: caller } = await requireRole(["admin"]);
 
   const categoryId = String(formData.get("categoryId") ?? "");
   if (!categoryId) {
@@ -338,6 +363,14 @@ export async function deleteCategoryAction(formData: FormData): Promise<ActionRe
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.categories,
       rowId: categoryId,
+    });
+
+    await writeAuditLog({
+      actorId: caller.$id,
+      actorName: caller.name,
+      action: "category.deleted",
+      entity: "category",
+      entityId: categoryId,
     });
   } catch (error) {
     console.error(

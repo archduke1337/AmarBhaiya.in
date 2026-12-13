@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 
 import { requireAuth } from "@/server/appwrite/auth";
-import { userHasCourseAccess } from "@/server/appwrite/access";
+import { resolveEntitlement } from "@/server/appwrite/access";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { createAdminClient } from "@/server/appwrite/server";
 import {
@@ -74,9 +74,13 @@ export default async function LessonViewerPage({ params }: PageProps) {
   }
 
   if (!course) notFound();
-  const courseIsFree = String(course.accessModel ?? "free") === "free";
 
-  const hasAccess = await userHasCourseAccess({ courseId, userId: user.$id, lessonId });
+  // LMS-01: single entitlement resolution (free course / qualifying
+  // active enrollment / active subscription / preview lesson).
+  // Previously this page treated ANY enrollment row — including
+  // cancelled ones — as full access.
+  const entitlement = await resolveEntitlement({ courseId, userId: user.$id, lessonId });
+  const hasAccess = entitlement.canAccess;
 
   if (!hasAccess) {
     return (
@@ -119,7 +123,7 @@ export default async function LessonViewerPage({ params }: PageProps) {
     : "";
 
   // Get progress, comments, and lesson resources
-  const [{ completedLessonIds }, comments, lessonResources, lessonProgressResult, enrollmentResult] = await Promise.all([
+  const [{ completedLessonIds }, comments, lessonResources, lessonProgressResult] = await Promise.all([
     getCourseProgress(courseId, user.$id),
     getLessonComments(lessonId),
     listAllRows(tablesDB, APPWRITE_CONFIG.tables.resources, [
@@ -135,20 +139,13 @@ export default async function LessonViewerPage({ params }: PageProps) {
         Query.limit(1),
       ],
     }).catch(() => ({ rows: [] })),
-    tablesDB.listRows({
-      databaseId: APPWRITE_CONFIG.databaseId,
-      tableId: APPWRITE_CONFIG.tables.enrollments,
-      queries: [
-        Query.equal("courseId", [courseId]),
-        Query.equal("userId", [user.$id]),
-        Query.limit(1),
-      ],
-    }).catch(() => ({ rows: [] })),
   ]);
   const lessonProgressRow = (lessonProgressResult.rows[0] as AnyRow | undefined) ?? null;
-  const hasEnrollment = enrollmentResult.rows.length > 0;
-  const hasFullCourseAccess = courseIsFree || hasEnrollment;
-  const canMarkComplete = courseIsFree || hasEnrollment;
+  // Entitlement-derived (LMS-01): canComplete covers free courses,
+  // qualifying active enrollments, and subscription access. Preview
+  // lessons can be opened (canOpenLesson below) but not completed.
+  const hasFullCourseAccess = entitlement.canComplete;
+  const canMarkComplete = entitlement.canComplete;
   const lessonPercentComplete = Math.max(
     0,
     Math.min(99, Math.round(Number(lessonProgressRow?.percentComplete ?? 0)))
@@ -351,6 +348,8 @@ export default async function LessonViewerPage({ params }: PageProps) {
                 <form action={markLessonCompleteFormAction} className="w-fit">
                   <input type="hidden" name="courseId" value={courseId} />
                   <input type="hidden" name="lessonId" value={lessonId} />
+                  {/* LMS-02: explicit button press = manual completion */}
+                  <input type="hidden" name="source" value="manual" />
                   <Button type="submit" variant="secondary">
                     Mark as complete
                   </Button>

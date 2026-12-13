@@ -16,6 +16,21 @@ import { ASSIGNMENT_SUBMISSION_ALLOWED_EXTENSIONS, ASSIGNMENT_SUBMISSION_ALLOWED
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
 import type { AnyRow } from "@/types/rows";
 
+/** A submission counts as graded once an instructor has acted on it (LMS-05). */
+function isGradedSubmissionRow(row: AnyRow | null | undefined): boolean {
+  if (!row) {
+    return false;
+  }
+  if (typeof row.gradedAt === "string" && row.gradedAt.trim().length > 0) {
+    return true;
+  }
+  if (typeof row.feedback === "string" && row.feedback.trim().length > 0) {
+    return true;
+  }
+  const grade = Number(row.grade ?? 0);
+  return Number.isFinite(grade) && grade > 0;
+}
+
 function shouldRetryWithoutGradedAt(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
@@ -132,6 +147,15 @@ export async function submitAssignmentAction(
     return actionError("You do not have access to this course");
   }
 
+  // LMS-04: submissions close at the assignment due date.
+  const dueDateRaw = String(assignment.dueDate ?? "").trim();
+  if (dueDateRaw) {
+    const dueDate = new Date(dueDateRaw);
+    if (!Number.isNaN(dueDate.getTime()) && Date.now() > dueDate.getTime()) {
+      return actionError("Submission deadline has passed");
+    }
+  }
+
   const { tablesDB } = await createAdminClient();
 
   let existingSubmission: AnyRow | null = null;
@@ -149,6 +173,13 @@ export async function submitAssignmentAction(
     existingSubmission = (existing.rows[0] as AnyRow | undefined) ?? null;
   } catch {
     existingSubmission = null;
+  }
+
+  // LMS-05: a graded submission is final. Reject resubmission before
+  // uploading anything so no orphan file is created. Un-graded
+  // resubmission keeps the previous replace-file behavior below.
+  if (isGradedSubmissionRow(existingSubmission)) {
+    return actionError("Already graded — contact your instructor to resubmit");
   }
 
   // Handle file upload
@@ -274,6 +305,19 @@ export async function submitAssignmentAction(
         });
 
         const conflictedSubmission = (conflictRows.rows[0] as AnyRow | undefined) ?? null;
+        if (conflictedSubmission && isGradedSubmissionRow(conflictedSubmission)) {
+          // Race with grading (LMS-05): roll back the upload, keep grade.
+          const { storage } = await createAdminClient();
+          try {
+            await storage.deleteFile({
+              bucketId: APPWRITE_CONFIG.buckets.courseResources,
+              fileId: uploadedFileId,
+            });
+          } catch {
+            // Ignore rollback cleanup failure.
+          }
+          return actionError("Already graded — contact your instructor to resubmit");
+        }
         if (conflictedSubmission) {
           await updateSubmissionRecord(tablesDB, conflictedSubmission.$id, {
             fileId: uploadedFileId,
@@ -426,7 +470,7 @@ export async function gradeSubmissionAction(
         title: `Assignment graded: ${assignmentTitle}`,
         body: `${scoreSummary}${feedbackSummary}`.trim(),
         link: `/app/assignments#assignment-${assignment.$id}`,
-      });
+      }, tablesDB);
     } catch {
       // Keep grading successful even if notification delivery fails.
     }
