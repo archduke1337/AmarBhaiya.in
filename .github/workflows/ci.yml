@@ -30,7 +30,7 @@ jobs:
         run: npm run build
 
       - name: Unit tests
-        run: npm test --workspace=@amarbhaiya/web
+        run: npm test --workspace=@amarbhaiya/app
 
       # INF-01 gate: fails on high/critical production vulnerabilities.
       # Remediated 2026-12-14 (npm audit fix -> 0 vulnerabilities) — this

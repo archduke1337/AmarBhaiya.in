@@ -1,0 +1,25 @@
+{
+  "name": "@amarbhaiya/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "appwrite": "^24.0.0",
+    "node-appwrite": "^23.0.0",
+    "razorpay": "^2.9.6",
+    "server-only": "^0.0.1",
+    "stream-chat": "^9.39.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "typescript": "^5"
+  }
+}
