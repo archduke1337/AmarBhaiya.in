@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { Award } from "lucide-react";
+import { Award, Download } from "lucide-react";
 
 import { getCertificateById } from "@/server/actions/certificate";
 
@@ -88,6 +88,19 @@ export default async function CertificatePage({ params }: PageProps) {
         <p className="text-[10px] text-muted-foreground/50">
           Certificate ID: {id}
         </p>
+
+        {/* PDF download (only when a PDF was generated at issuance) */}
+        {cert.fileId ? (
+          <p>
+            <a
+              href={`/api/certificates/${encodeURIComponent(id)}/pdf`}
+              className="inline-flex items-center gap-2 rounded-full border border-foreground/20 px-5 py-2 text-sm font-medium transition hover:bg-foreground/5"
+            >
+              <Download className="size-4" aria-hidden />
+              Download PDF
+            </a>
+          </p>
+        ) : null}
       </div>
     </div>
   );
