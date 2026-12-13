@@ -1,6 +1,7 @@
 import { revalidatePath } from "next/cache";
 
 import { deleteUploadedFileIfPresent } from "@/server/uploads/shared";
+import { verifyUploadBinding } from "@/server/uploads/upload-signature";
 import { validateStoredAppwriteFileSignature } from "@/server/appwrite/file-signature";
 import { userCanManageCourse } from "@/server/appwrite/access";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
@@ -20,6 +21,9 @@ type FinalizeLessonVideoUploadInput = {
   uploadedFileId: string;
   userId: string;
   role: Role;
+  // ADM-06: verified when present (direct-upload complete route). Absent on
+  // the server-action upload path, which uploads the file itself.
+  uploadToken?: string;
 };
 
 type FinalizeLessonVideoUploadResult =
@@ -61,7 +65,20 @@ export async function getManageableLessonVideoTarget({
 export async function finalizeLessonVideoUpload(
   input: FinalizeLessonVideoUploadInput
 ): Promise<FinalizeLessonVideoUploadResult> {
-  const { courseId, lessonId, uploadedFileId, userId, role } = input;
+  const { courseId, lessonId, uploadedFileId, userId, role, uploadToken } = input;
+
+  if (uploadToken !== undefined) {
+    if (
+      !verifyUploadBinding(uploadToken, {
+        userId,
+        targetType: "lesson-video",
+        targetId: `${courseId}:${lessonId}`,
+      })
+    ) {
+      return { success: false, status: 403, error: "Invalid or expired upload token." };
+    }
+  }
+
   const target = await getManageableLessonVideoTarget({
     courseId,
     lessonId,

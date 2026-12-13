@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { createAdminClient } from "@/server/appwrite/server";
 import { setSessionCookie } from "@/server/appwrite/session-cookie";
-import { checkRateLimit } from "@/server/rate-limiter";
+import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
+import { isSuspended } from "@/server/appwrite/auth-utils";
 
 export const runtime = "nodejs";
 
@@ -16,12 +17,27 @@ function sanitizeRedirectPath(redirect: string | null): string {
 function createLoginRedirect(request: NextRequest, errorCode: string): NextResponse {
   const url = new URL("/login", request.url);
   url.searchParams.set("error", errorCode);
-  return NextResponse.redirect(url);
+  const response = NextResponse.redirect(url);
+  clearOAuthStateCookie(response);
+  return response;
+}
+
+// Clear with the same path/attributes the cookie was set with (AUTH-06) so
+// browsers actually drop it instead of leaving a stale state cookie behind.
+function clearOAuthStateCookie(response: NextResponse): void {
+  response.cookies.set("oauth_state", "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    expires: new Date(0),
+    maxAge: 0,
+  });
 }
 
 export async function GET(request: NextRequest) {
   const rateLimit = await checkRateLimit(
-    `${request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown"}:oauth-callback`,
+    `auth:oauth-callback:${getRateLimitKey(request)}`,
     20
   );
   if (!rateLimit.allowed) {
@@ -45,11 +61,20 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const { account } = await createAdminClient();
+    const { account, users } = await createAdminClient();
     const session = await account.createSession({ userId, secret });
 
     if (!session.secret) {
       return createLoginRedirect(request, "oauth_callback_failed");
+    }
+
+    // Suspended accounts never keep a live session (AUTH-01).
+    const accountUser = await users.get({ userId: session.userId }).catch(() => null);
+    if (accountUser && isSuspended(accountUser)) {
+      await users
+        .deleteSession({ userId: session.userId, sessionId: session.$id })
+        .catch(() => null);
+      return createLoginRedirect(request, "account_suspended");
     }
 
     const response = NextResponse.redirect(
@@ -57,8 +82,7 @@ export async function GET(request: NextRequest) {
     );
 
     setSessionCookie(request, response, session.secret, session.expire);
-    // clear state cookie
-    response.cookies.delete("oauth_state");
+    clearOAuthStateCookie(response);
 
     return response;
   } catch {

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getManageableLessonVideoTarget } from "@/server/appwrite/lesson-video-upload";
 import { getAuthenticatedManager } from "@/server/appwrite/api-auth";
 import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
+import { signUploadBinding } from "@/server/uploads/upload-signature";
 
 export const runtime = "nodejs";
 
@@ -50,7 +51,12 @@ export async function POST(request: Request) {
 
   try {
     const jwt = await authenticated.account.createJWT();
-    return NextResponse.json({ jwt: jwt.jwt });
+    const uploadToken = signUploadBinding({
+      userId: authenticated.user.$id,
+      targetType: "lesson-video",
+      targetId: `${parsed.data.courseId}:${parsed.data.lessonId}`,
+    });
+    return NextResponse.json({ jwt: jwt.jwt, uploadToken });
   } catch (error) {
     console.error("[Lesson Video Upload Token]", error);
     return NextResponse.json(

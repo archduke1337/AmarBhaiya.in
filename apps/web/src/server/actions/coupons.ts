@@ -8,6 +8,7 @@ import { requireRole } from "@/server/appwrite/auth";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { createAdminClient } from "@/server/appwrite/server";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
+import { writeAuditLog } from "@/server/audit";
 
 // ── Schemas ─────────────────────────────────────────────────────────────────
 
@@ -42,6 +43,16 @@ const createCouponSchema = z.object({
       });
     }
   }
+});
+
+// Mirrors the createCouponSchema field rules for the editable fields only;
+// the coupon code (and target course/resource + type) are immutable here.
+const updateCouponSchema = z.object({
+  couponId: z.string().trim().min(1, "Coupon ID is required."),
+  value: z.coerce.number().positive("Value must be positive.").max(1000000).optional(),
+  maxUses: z.coerce.number().int().min(1).optional(),
+  expiresAt: z.string().trim().optional(),
+  isActive: z.boolean().optional(),
 });
 
 // ── Helper ──────────────────────────────────────────────────────────────────
@@ -109,7 +120,7 @@ export async function createCouponAction(formData: FormData): Promise<ActionResu
       return actionError(`Coupon code "${parsed.data.code}" already exists.`);
     }
 
-    await tablesDB.createRow({
+    const createdCoupon = await tablesDB.createRow({
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.coupons,
       rowId: ID.unique(),
@@ -127,6 +138,15 @@ export async function createCouponAction(formData: FormData): Promise<ActionResu
         createdBy: user.$id,
         createdAt: new Date().toISOString(),
       },
+    });
+
+    await writeAuditLog({
+      actorId: user.$id,
+      actorName: user.name,
+      action: "coupon.created",
+      entity: "coupon",
+      entityId: createdCoupon.$id,
+      metadata: { code: parsed.data.code },
     });
 
     revalidatePath("/admin/coupons");
@@ -175,11 +195,122 @@ export async function toggleCouponAction(formData: FormData): Promise<ActionResu
       data: { isActive },
     });
 
+    await writeAuditLog({
+      actorId: user.$id,
+      actorName: user.name,
+      action: "coupon.toggled",
+      entity: "coupon",
+      entityId: couponId,
+      metadata: { isActive },
+    });
+
     revalidatePath("/admin/coupons");
     revalidatePath("/instructor/coupons");
     return actionSuccess();
   } catch (error) {
     return actionError(error instanceof Error ? error.message : "Failed to toggle coupon.");
+  }
+}
+
+// ── Update Coupon ───────────────────────────────────────────────────────────
+
+export async function updateCouponAction(formData: FormData): Promise<ActionResult> {
+  const { user, role } = await requireRole(["admin", "instructor"]);
+
+  const raw: Record<string, unknown> = {
+    couponId: formData.get("couponId"),
+  };
+  if (formData.get("value") !== null) raw.value = formData.get("value");
+  if (formData.get("maxUses") !== null) raw.maxUses = formData.get("maxUses");
+  if (formData.get("expiresAt") !== null) raw.expiresAt = formData.get("expiresAt");
+  if (formData.get("isActive") !== null) {
+    const rawActive = String(formData.get("isActive") ?? "").trim().toLowerCase();
+    raw.isActive = rawActive === "true" || rawActive === "1" || rawActive === "on";
+  }
+
+  const parsed = updateCouponSchema.safeParse(raw);
+  if (!parsed.success) {
+    return actionError(parsed.error.issues[0]?.message ?? "Invalid coupon data.");
+  }
+
+  try {
+    const { tablesDB } = await createAdminClient();
+
+    const coupon = await tablesDB.getRow({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.coupons,
+      rowId: parsed.data.couponId,
+    }).catch(() => null) as Record<string, unknown> | null;
+
+    if (!coupon) {
+      return actionError("Coupon not found.");
+    }
+
+    if (role === "instructor" && String(coupon.instructorId ?? "") !== user.$id) {
+      return actionError("You can only modify your own coupons.");
+    }
+
+    const data: Record<string, unknown> = {};
+
+    if (parsed.data.value !== undefined) {
+      if (String(coupon.type ?? "percent") === "percent" && parsed.data.value > 100) {
+        return actionError("Percentage discounts cannot exceed 100%.");
+      }
+      data.value = parsed.data.value;
+    }
+
+    if (parsed.data.maxUses !== undefined) {
+      const usedCount = Number(coupon.usedCount ?? 0);
+      if (Number.isFinite(usedCount) && parsed.data.maxUses < usedCount) {
+        return actionError(
+          `Max uses cannot be lower than the current usage (${usedCount}).`
+        );
+      }
+      data.maxUses = parsed.data.maxUses;
+    }
+
+    if (parsed.data.expiresAt !== undefined) {
+      const expiresAt = parsed.data.expiresAt.trim();
+      if (!expiresAt) {
+        data.expiresAt = null;
+      } else {
+        const expiry = new Date(expiresAt);
+        if (Number.isNaN(expiry.getTime()) || expiry <= new Date()) {
+          return actionError("Expiry must be a future date.");
+        }
+        data.expiresAt = expiresAt;
+      }
+    }
+
+    if (parsed.data.isActive !== undefined) {
+      data.isActive = parsed.data.isActive;
+    }
+
+    if (Object.keys(data).length === 0) {
+      return actionError("No changes supplied.");
+    }
+
+    await tablesDB.updateRow({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.coupons,
+      rowId: parsed.data.couponId,
+      data,
+    });
+
+    await writeAuditLog({
+      actorId: user.$id,
+      actorName: user.name,
+      action: "coupon.updated",
+      entity: "coupon",
+      entityId: parsed.data.couponId,
+      metadata: { code: String(coupon.code ?? ""), ...data },
+    });
+
+    revalidatePath("/admin/coupons");
+    revalidatePath("/instructor/coupons");
+    return actionSuccess();
+  } catch (error) {
+    return actionError(error instanceof Error ? error.message : "Failed to update coupon.");
   }
 }
 
@@ -215,6 +346,15 @@ export async function deleteCouponAction(formData: FormData): Promise<ActionResu
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.coupons,
       rowId: couponId,
+    });
+
+    await writeAuditLog({
+      actorId: user.$id,
+      actorName: user.name,
+      action: "coupon.deleted",
+      entity: "coupon",
+      entityId: couponId,
+      metadata: { code: String(coupon.code ?? "") },
     });
 
     revalidatePath("/admin/coupons");
@@ -288,7 +428,7 @@ export async function validateCouponAction(
 
     // Check usage limit
     const usedCount = Number(coupon.usedCount ?? 0);
-    const maxUses = Number(coupon.maxUses ?? 1);
+    const maxUses = Number(coupon.maxUses ?? 100);
     if (usedCount >= maxUses) {
       return { valid: false, message: "This coupon has reached its usage limit." };
     }
@@ -397,7 +537,13 @@ export async function getCouponAnalytics(): Promise<CouponAnalytics> {
     const activeCoupons = coupons.filter((c) => c.isActive).length;
     const totalUsageCount = coupons.reduce((sum, c) => sum + c.usedCount, 0);
 
-    // Calculate total discount given by looking at payments with couponCode
+    // Calculate total discount given by looking at payments with couponCode.
+    // ADM-11: scope to this caller's coupon codes (getCoupons already
+    // role-scopes instructors to their own coupons) so an instructor's
+    // analytics never include discounts from other instructors' coupons.
+    const scopedCouponCodes = new Set(
+      coupons.map((c) => String(c.code ?? "").trim().toUpperCase()).filter(Boolean)
+    );
     let totalDiscountGiven = 0;
     try {
       const allCompleted = await tablesDB.listRows({
@@ -409,6 +555,7 @@ export async function getCouponAnalytics(): Promise<CouponAnalytics> {
       for (const row of allCompleted.rows) {
         const r = row as Record<string, unknown>;
         if (!r.couponCode) continue;
+        if (!scopedCouponCodes.has(String(r.couponCode).trim().toUpperCase())) continue;
         const originalAmount = Number(r.originalAmount ?? 0);
         const amount = Number(r.amount ?? 0);
         if (originalAmount > 0 && amount < originalAmount) {

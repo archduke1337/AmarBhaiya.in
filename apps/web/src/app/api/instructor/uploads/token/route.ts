@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getManageableInstructorUploadTarget } from "@/server/appwrite/instructor-file-upload";
 import { getAuthenticatedManager } from "@/server/appwrite/api-auth";
 import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
+import { signUploadBinding } from "@/server/uploads/upload-signature";
 
 export const runtime = "nodejs";
 
@@ -59,9 +60,20 @@ export async function POST(request: Request) {
 
   try {
     const jwt = await authenticated.account.createJWT();
+    // Binding v1 (ADM-06): token proves this user requested this target;
+    // the client-chosen fileId is presented again at complete time.
+    const uploadToken = signUploadBinding({
+      userId: authenticated.user.$id,
+      targetType: parsed.data.kind,
+      targetId:
+        parsed.data.kind === "course-thumbnail"
+          ? parsed.data.courseId
+          : parsed.data.resourceId,
+    });
     return NextResponse.json({
       jwt: jwt.jwt,
       bucketId: target.bucketId,
+      uploadToken,
     });
   } catch (error) {
     console.error("[Instructor Upload Token]", error);

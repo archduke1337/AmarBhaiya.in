@@ -35,11 +35,18 @@ export function toNotificationActionUrl(value: string): string {
     return "";
   }
 
-  if (trimmed.startsWith("/")) {
+  // Internal paths only (ADM-01): absolute external http(s) URLs — and
+  // protocol-relative "//host" URLs — are rejected so a notification
+  // action link can never bounce a user off-site.
+  if (
+    trimmed.startsWith("/") &&
+    !trimmed.startsWith("//") &&
+    !trimmed.includes("\\")
+  ) {
     return `${getAppOrigin()}${trimmed}`;
   }
 
-  return normalizeHttpUrl(trimmed) || "";
+  return "";
 }
 
 export function sanitizeInternalRedirectPath(value: string | null | undefined): string | null {

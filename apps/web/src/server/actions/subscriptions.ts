@@ -10,6 +10,7 @@ import { createAdminClient } from "@/server/appwrite/server";
 import { parseFiniteNumber } from "@/lib/utils/number";
 import { processInBatches } from "@/lib/utils/batch";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
+import { writeAuditLog } from "@/server/audit";
 import type { AnyRow } from "@/types/rows";
 
 const VALID_SUBSCRIPTION_STATUSES = new Set(["active", "expired", "cancelled"]);
@@ -262,7 +263,7 @@ export async function cancelSubscriptionAction(
 export async function adminUpdateSubscriptionAction(
   formData: FormData
 ): Promise<ActionResult> {
-  await requireRole(["admin"]);
+  const { user: caller } = await requireRole(["admin"]);
 
   const subscriptionId = String(formData.get("subscriptionId") ?? "");
   const status = String(formData.get("status") ?? "");
@@ -294,6 +295,15 @@ export async function adminUpdateSubscriptionAction(
       data: { status },
     });
 
+    await writeAuditLog({
+      actorId: caller.$id,
+      actorName: caller.name,
+      action: "subscription.updated",
+      entity: "subscription",
+      entityId: subscriptionId,
+      metadata: { status, userId: String(subscription.userId ?? "") },
+    });
+
     revalidatePath("/admin/subscriptions");
     revalidatePath("/app/billing");
     return actionSuccess();
@@ -310,7 +320,7 @@ export async function adminUpdateSubscriptionAction(
 export async function adminCreateSubscriptionAction(
   formData: FormData
 ): Promise<ActionResult> {
-  await requireRole(["admin"]);
+  const { user: caller } = await requireRole(["admin"]);
 
   const userId = String(formData.get("userId") ?? "").trim();
   const planName = String(formData.get("planName") ?? "").trim();
@@ -331,7 +341,7 @@ export async function adminCreateSubscriptionAction(
   try {
     await deactivateOtherActiveSubscriptions(tablesDB, userId);
 
-    await tablesDB.createRow({
+    const createdSubscription = await tablesDB.createRow({
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.subscriptions,
       rowId: ID.unique(),
@@ -344,6 +354,15 @@ export async function adminCreateSubscriptionAction(
         status: "active",
         paymentId: "",
       },
+    });
+
+    await writeAuditLog({
+      actorId: caller.$id,
+      actorName: caller.name,
+      action: "subscription.created",
+      entity: "subscription",
+      entityId: createdSubscription.$id,
+      metadata: { userId, planName, durationMonths },
     });
 
     revalidatePath("/admin/subscriptions");

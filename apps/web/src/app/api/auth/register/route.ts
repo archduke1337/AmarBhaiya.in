@@ -9,6 +9,7 @@ import {
 import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
 import { validateOrigin } from "@/server/csrf";
 import { registerSchema } from "@/server/validators/auth";
+import { isSuspended } from "@/server/appwrite/auth-utils";
 
 export const runtime = "nodejs";
 
@@ -16,7 +17,7 @@ export async function POST(request: Request) {
   const originCheck = validateOrigin(request);
   if (originCheck) return originCheck;
 
-  const rlKey = `${getRateLimitKey(request)}:register`;
+  const rlKey = `auth:register:${getRateLimitKey(request)}`;
   const rateLimit = await checkRateLimit(rlKey, 3);
   if (!rateLimit.allowed) {
     return NextResponse.json(
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
       name: parsed.data.name,
     });
 
-    const { account } = await createAdminClient();
+    const { account, users } = await createAdminClient();
     const session = await account.createEmailPasswordSession({
       email: parsed.data.email,
       password: parsed.data.password,
@@ -53,6 +54,15 @@ export async function POST(request: Request) {
 
     if (!session.secret) {
       throw new Error("Missing Appwrite session secret.");
+    }
+
+    // Suspended accounts never keep a live session (AUTH-01).
+    const accountUser = await users.get({ userId: session.userId }).catch(() => null);
+    if (accountUser && isSuspended(accountUser)) {
+      await users
+        .deleteSession({ userId: session.userId, sessionId: session.$id })
+        .catch(() => null);
+      throw new Error("Account suspended after registration.");
     }
 
     const response = NextResponse.json({ success: true });

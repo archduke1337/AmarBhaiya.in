@@ -77,7 +77,7 @@ export default async function AdminAuditPage({
       <PageHeader
         eyebrow="Admin · Audit"
         title="System Audit Trail"
-        description={`${allLogs.length} recorded events — every admin, instructor, and moderator action is logged here.`}
+        description={`${allLogs.length} recorded events — includes logged role, moderation, coupon, subscription, course-visibility, category, marketing, and payment actions where recorded.`}
       />
 
       {allLogs.length === 0 ? (

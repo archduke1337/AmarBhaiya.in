@@ -1,11 +1,15 @@
 import { Users } from "lucide-react";
 
 import { getAdminUsers } from "@/server/appwrite/dashboard-data";
+import { getLoggedInUser } from "@/server/appwrite/auth";
 import { PageHeader, EmptyState, StatGrid, StatCard } from "@/components/dashboard";
 import { UsersTable } from "./users-table";
 
 export default async function AdminUsersPage() {
-  const users = await getAdminUsers();
+  const [users, currentUser] = await Promise.all([
+    getAdminUsers(),
+    getLoggedInUser(),
+  ]);
 
   const roleCounts = {
     admin: users.filter((u) => u.role === "admin").length,
@@ -38,7 +42,7 @@ export default async function AdminUsersPage() {
           description="Users will appear here once they register on the platform."
         />
       ) : (
-        <UsersTable users={users} />
+        <UsersTable users={users} currentUserId={currentUser?.$id ?? ""} />
       )}
     </div>
   );

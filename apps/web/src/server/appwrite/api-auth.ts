@@ -1,4 +1,4 @@
-import { getUserRole } from "./auth-utils";
+import { getUserRole, isSuspended } from "./auth-utils";
 import { createAdminClient, createSessionClient } from "./server";
 import type { Role } from "@/lib/utils/constants";
 
@@ -8,7 +8,12 @@ import type { Role } from "@/lib/utils/constants";
 export async function getApiUser() {
   try {
     const { account } = await createSessionClient();
-    return await account.get();
+    const user = await account.get();
+    // Suspended accounts (status === false) are unauthenticated (AUTH-01).
+    if (isSuspended(user)) {
+      return null;
+    }
+    return user;
   } catch {
     return null;
   }
@@ -25,6 +30,10 @@ export async function getApiUserContext(): Promise<ApiUserContext | null> {
     const sessionUser = await account.get();
     const { users } = await createAdminClient();
     const adminUser = await users.get({ userId: sessionUser.$id });
+
+    if (isSuspended(adminUser) || isSuspended(sessionUser)) {
+      return null;
+    }
 
     return {
       userId: sessionUser.$id,
@@ -45,6 +54,9 @@ export async function getAuthenticatedManager(): Promise<{
     const sessionUser = await account.get();
     const { users } = await createAdminClient();
     const adminUser = await users.get({ userId: sessionUser.$id });
+    if (isSuspended(adminUser) || isSuspended(sessionUser)) {
+      return null;
+    }
     const role = getUserRole(adminUser);
     return {
       account,

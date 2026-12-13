@@ -1,3 +1,5 @@
+import "server-only";
+
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 
 type AppwriteFileProxyMode = "download" | "view";

@@ -13,6 +13,7 @@ import { listAllRows } from "@/server/appwrite/row-pagination";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
 import { revalidateEach } from "@/lib/utils/revalidate";
 import { parseBoolean, parseInteger } from "@/lib/utils/form-parsers";
+import { writeAuditLog } from "@/server/audit";
 import type { AnyRow } from "@/types/rows";
 
 const upsertSiteCopySchema = z.object({
@@ -68,10 +69,12 @@ function revalidateHomeContentPaths(): void {
   // Bust unstable_cache for homepage (cachedHomePage uses tag "public-home")
   revalidateTag("public-home", "max");
   revalidateTag("public-courses", "max");
+  // PERF-02: getPublicBlogPageData now uses cachedBlogPage ("public-blog")
+  revalidateTag("public-blog", "max");
 }
 
 export async function upsertSiteCopyAction(formData: FormData): Promise<ActionResult> {
-  await requireRole(["admin"]);
+  const { user: caller } = await requireRole(["admin"]);
 
   const parsed = upsertSiteCopySchema.safeParse({
     key: String(formData.get("key") ?? ""),
@@ -100,6 +103,7 @@ export async function upsertSiteCopyAction(formData: FormData): Promise<ActionRe
   });
 
   const row = existing.rows[0] as { $id: string } | undefined;
+  let siteCopyRowId = row?.$id ?? "";
 
   if (row) {
     await tablesDB.updateRow({
@@ -115,7 +119,7 @@ export async function upsertSiteCopyAction(formData: FormData): Promise<ActionRe
       },
     });
   } else {
-    await tablesDB.createRow({
+    const createdRow = await tablesDB.createRow({
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.siteCopy,
       rowId: ID.unique(),
@@ -128,7 +132,17 @@ export async function upsertSiteCopyAction(formData: FormData): Promise<ActionRe
         isPublished: parsed.data.isPublished,
       },
     });
+    siteCopyRowId = createdRow.$id;
   }
+
+  await writeAuditLog({
+    actorId: caller.$id,
+    actorName: caller.name,
+    action: "site_copy.upserted",
+    entity: "site_copy",
+    entityId: siteCopyRowId || parsed.data.key,
+    metadata: { key: parsed.data.key, isPublished: parsed.data.isPublished },
+  });
 
   revalidateHomeContentPaths();
   revalidatePath("/about");
@@ -140,7 +154,7 @@ export async function upsertSiteCopyAction(formData: FormData): Promise<ActionRe
 }
 
 export async function createBlogPostAction(formData: FormData): Promise<ActionResult> {
-  await requireRole(["admin"]);
+  const { user: caller } = await requireRole(["admin"]);
 
   const parsed = createBlogPostSchema.safeParse({
     title: String(formData.get("title") ?? ""),
@@ -165,7 +179,7 @@ export async function createBlogPostAction(formData: FormData): Promise<ActionRe
     const slug = attempt === 0 ? baseSlug : `${baseSlug}-${attempt}`;
 
     try {
-      await tablesDB.createRow({
+      const createdPost = await tablesDB.createRow({
         databaseId: APPWRITE_CONFIG.databaseId,
         tableId: APPWRITE_CONFIG.tables.blogPosts,
         rowId: ID.unique(),
@@ -180,6 +194,15 @@ export async function createBlogPostAction(formData: FormData): Promise<ActionRe
           content: parsed.data.content,
           isPublished: parsed.data.isPublished,
         },
+      });
+
+      await writeAuditLog({
+        actorId: caller.$id,
+        actorName: caller.name,
+        action: "blog.created",
+        entity: "blog_post",
+        entityId: createdPost.$id,
+        metadata: { slug },
       });
 
       revalidateHomeContentPaths();
@@ -200,7 +223,7 @@ export async function createBlogPostAction(formData: FormData): Promise<ActionRe
 // ── Update Blog Post ──────────────────────────────────────────────────────
 
 export async function updateBlogPostAction(formData: FormData): Promise<ActionResult> {
-  await requireRole(["admin"]);
+  const { user: caller } = await requireRole(["admin"]);
 
   const postId = String(formData.get("postId") ?? "");
   if (!postId) {
@@ -215,23 +238,46 @@ export async function updateBlogPostAction(formData: FormData): Promise<ActionRe
   if (!existingPost) {
     return actionError("Blog post not found");
   }
+  // ADM-09: validate provided fields with the partial create schema.
+  // Only non-empty provided fields participate (blank form fields mean
+  // "leave unchanged", matching the previous behaviour).
+  const updateBlogPostSchema = createBlogPostSchema.partial();
+  const candidate: Record<string, unknown> = {};
+  const providedString = (field: string): string =>
+    String(formData.get(field) ?? "").trim();
+  if (providedString("title")) candidate.title = providedString("title");
+  if (providedString("slug")) candidate.slug = providedString("slug");
+  if (providedString("excerpt")) candidate.excerpt = providedString("excerpt");
+  if (providedString("category")) candidate.category = providedString("category");
+  if (providedString("authorName")) candidate.authorName = providedString("authorName");
+  if (providedString("publishedAt")) candidate.publishedAt = providedString("publishedAt");
+  if (providedString("content")) candidate.content = providedString("content");
+  if (formData.get("readMinutes") !== null) {
+    candidate.readMinutes = parseInteger(formData.get("readMinutes"), 5);
+  }
+  if (formData.get("isPublished") !== null) {
+    candidate.isPublished = parseBoolean(formData.get("isPublished"), true);
+  }
+
+  const parsed = updateBlogPostSchema.safeParse(candidate);
+  if (!parsed.success) {
+    const message =
+      parsed.error.issues[0]?.message ?? "Invalid input for the fields provided";
+    return actionError(`Invalid input: ${message}`);
+  }
+
+  // Copy only fields actually provided — the partial schema's readMinutes
+  // default would otherwise overwrite the stored value on every update.
   const data: Record<string, unknown> = {};
-
-  const title = String(formData.get("title") ?? "").trim();
-  if (title) data.title = title;
-
-  const excerpt = String(formData.get("excerpt") ?? "").trim();
-  if (excerpt) data.excerpt = excerpt;
-
-  const content = String(formData.get("content") ?? "").trim();
-  if (content) data.content = content;
-
-  const category = String(formData.get("category") ?? "").trim();
-  if (category) data.category = category;
-
-  const isPublishedRaw = formData.get("isPublished");
-  if (isPublishedRaw !== null) {
-    data.isPublished = parseBoolean(isPublishedRaw, true);
+  for (const field of Object.keys(candidate)) {
+    const value = (parsed.data as Record<string, unknown>)[field];
+    if (value !== undefined) data[field] = value;
+  }
+  if (typeof data.slug === "string") {
+    data.slug = slugify(data.slug) || data.slug;
+  }
+  if (typeof data.publishedAt === "string" && data.publishedAt) {
+    data.publishedAt = normalizeDateTime(data.publishedAt);
   }
 
   if (Object.keys(data).length === 0) {
@@ -243,6 +289,15 @@ export async function updateBlogPostAction(formData: FormData): Promise<ActionRe
       tableId: APPWRITE_CONFIG.tables.blogPosts,
       rowId: postId,
       data,
+    });
+
+    await writeAuditLog({
+      actorId: caller.$id,
+      actorName: caller.name,
+      action: "blog.updated",
+      entity: "blog_post",
+      entityId: postId,
+      metadata: { fields: Object.keys(data) },
     });
 
     revalidateHomeContentPaths();
@@ -258,7 +313,7 @@ export async function updateBlogPostAction(formData: FormData): Promise<ActionRe
 // ── Delete Blog Post ──────────────────────────────────────────────────────
 
 export async function deleteBlogPostAction(formData: FormData): Promise<ActionResult> {
-  await requireRole(["admin"]);
+  const { user: caller } = await requireRole(["admin"]);
 
   const postId = String(formData.get("postId") ?? "");
   if (!postId) {
@@ -278,6 +333,15 @@ export async function deleteBlogPostAction(formData: FormData): Promise<ActionRe
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.blogPosts,
       rowId: postId,
+    });
+
+    await writeAuditLog({
+      actorId: caller.$id,
+      actorName: caller.name,
+      action: "blog.deleted",
+      entity: "blog_post",
+      entityId: postId,
+      metadata: { slug: String(existingPost.slug ?? "") },
     });
 
     revalidateHomeContentPaths();
@@ -321,7 +385,9 @@ export async function checkSlugUniquenessAction(formData: FormData): Promise<Act
 
     return actionSuccess({ available: !conflicting });
   } catch {
-    return actionSuccess({ available: true });
+    // ADM-09: fail closed — never claim a slug is available when the
+    // uniqueness check could not run.
+    return actionSuccess({ available: false });
   }
 }
 

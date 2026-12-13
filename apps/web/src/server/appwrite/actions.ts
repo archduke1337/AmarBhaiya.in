@@ -20,7 +20,8 @@ import {
 } from "../validators/auth";
 import type { LoginInput, RegisterInput, ForgotPasswordInput } from "../validators/auth";
 import { getAppOrigin } from "@/lib/utils/url";
-import { checkRateLimit } from "@/server/rate-limiter";
+import { checkRateLimit, getRateLimitKeyFromHeaders } from "@/server/rate-limiter";
+import { isSuspended } from "./auth-utils";
 import type { ActionResult } from "@/lib/errors/action-result";
 
 function getSessionCookieOptions(expire: string) {
@@ -36,8 +37,16 @@ export async function loginAction(data: LoginInput): Promise<ActionResult> {
     return { success: false, error: parsed.error.issues[0].message };
   }
 
+  const loginRateLimit = await checkRateLimit(
+    `auth:login:${getRateLimitKeyFromHeaders(await headers())}`,
+    5
+  );
+  if (!loginRateLimit.allowed) {
+    return { success: false, error: "Too many login attempts. Please try again later." };
+  }
+
   try {
-    const { account } = await createAdminClient();
+    const { account, users } = await createAdminClient();
     const session = await account.createEmailPasswordSession({
       email: parsed.data.email,
       password: parsed.data.password,
@@ -45,6 +54,18 @@ export async function loginAction(data: LoginInput): Promise<ActionResult> {
 
     if (!session.secret) {
       throw new Error("Missing Appwrite session secret.");
+    }
+
+    // Suspended accounts never keep a live session (AUTH-01).
+    const accountUser = await users.get({ userId: session.userId }).catch(() => null);
+    if (accountUser && isSuspended(accountUser)) {
+      await users
+        .deleteSession({ userId: session.userId, sessionId: session.$id })
+        .catch(() => null);
+      return {
+        success: false,
+        error: "This account has been suspended. Please contact support.",
+      };
     }
 
     // Set session cookie
@@ -75,6 +96,14 @@ export async function registerAction(data: RegisterInput): Promise<ActionResult>
     return { success: false, error: parsed.error.issues[0].message };
   }
 
+  const registerRateLimit = await checkRateLimit(
+    `auth:register:${getRateLimitKeyFromHeaders(await headers())}`,
+    3
+  );
+  if (!registerRateLimit.allowed) {
+    return { success: false, error: "Too many registration attempts. Please try again later." };
+  }
+
   try {
     const { account: publicAccount } = await createPublicClient();
 
@@ -87,7 +116,7 @@ export async function registerAction(data: RegisterInput): Promise<ActionResult>
     });
 
     // Auto-login after registration
-    const { account } = await createAdminClient();
+    const { account, users } = await createAdminClient();
     const session = await account.createEmailPasswordSession({
       email: parsed.data.email,
       password: parsed.data.password,
@@ -95,6 +124,15 @@ export async function registerAction(data: RegisterInput): Promise<ActionResult>
 
     if (!session.secret) {
       throw new Error("Missing Appwrite session secret.");
+    }
+
+    // Suspended accounts never keep a live session (AUTH-01).
+    const accountUser = await users.get({ userId: session.userId }).catch(() => null);
+    if (accountUser && isSuspended(accountUser)) {
+      await users
+        .deleteSession({ userId: session.userId, sessionId: session.$id })
+        .catch(() => null);
+      throw new Error("Account suspended after registration.");
     }
 
     const cookieStore = await cookies();
@@ -106,15 +144,16 @@ export async function registerAction(data: RegisterInput): Promise<ActionResult>
 
     return { success: true };
   } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : "Registration failed.";
-    if (message.includes("already exists")) {
-      return {
-        success: false,
-        error: "An account with this email already exists.",
-      };
-    }
-    return { success: false, error: "Registration failed. Please try again." };
+    // Generic message for ALL failures (AUTH-02): never reveal whether an
+    // email is already registered. The specific reason stays server-side.
+    console.error(
+      "[Register] failure:",
+      err instanceof Error ? err.message : err
+    );
+    return {
+      success: false,
+      error: "Unable to create account. Please try again or sign in.",
+    };
   }
 }
 
@@ -129,9 +168,8 @@ export async function forgotPasswordAction(
   }
 
   const headerStore = await headers();
-  const forwardedFor = headerStore.get("x-forwarded-for");
-  const clientKey = forwardedFor?.split(",")[0]?.trim() || "unknown";
-  const rateLimit = await checkRateLimit(`password-recovery:${clientKey}`, 3);
+  const clientKey = getRateLimitKeyFromHeaders(headerStore);
+  const rateLimit = await checkRateLimit(`auth:password-recovery:${clientKey}`, 3);
   if (!rateLimit.allowed) {
     return { success: false, error: "Too many requests. Please try again later." };
   }

@@ -76,10 +76,10 @@ export function LessonVideoUploadForm({
       });
 
       const tokenPayload = (await tokenResponse.json().catch(() => null)) as
-        | { jwt?: string; error?: string }
+        | { jwt?: string; uploadToken?: string; error?: string }
         | null;
 
-      if (!tokenResponse.ok || !tokenPayload?.jwt) {
+      if (!tokenResponse.ok || !tokenPayload?.jwt || !tokenPayload.uploadToken) {
         throw new Error(tokenPayload?.error || "Failed to create upload session.");
       }
 
@@ -105,6 +105,7 @@ export function LessonVideoUploadForm({
           courseId,
           lessonId,
           fileId: uploaded.$id,
+          uploadToken: tokenPayload.uploadToken,
         }),
       });
 

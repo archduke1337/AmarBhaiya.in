@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { createSessionClient } from "@/server/appwrite/server";
 import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
+import { signUploadBinding } from "@/server/uploads/upload-signature";
 
 export const runtime = "nodejs";
 
@@ -18,12 +19,18 @@ export async function POST(request: Request) {
 
   try {
     const { account } = await createSessionClient();
-    await account.get();
+    const user = await account.get();
     const jwt = await account.createJWT();
+    const uploadToken = signUploadBinding({
+      userId: user.$id,
+      targetType: "avatar",
+      targetId: user.$id,
+    });
 
     return NextResponse.json({
       jwt: jwt.jwt,
       bucketId: APPWRITE_CONFIG.buckets.userAvatars,
+      uploadToken,
     });
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

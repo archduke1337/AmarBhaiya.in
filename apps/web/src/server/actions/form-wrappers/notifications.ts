@@ -4,6 +4,7 @@
 import {
   sendNotificationAction,
   broadcastNotificationAction,
+  sendNotificationToRoleAction,
 } from "../notifications";
 
 export async function sendNotificationFormAction(formData: FormData): Promise<void> {
@@ -12,4 +13,8 @@ export async function sendNotificationFormAction(formData: FormData): Promise<vo
 
 export async function broadcastNotificationFormAction(formData: FormData): Promise<void> {
   await broadcastNotificationAction(formData);
+}
+
+export async function sendNotificationToRoleFormAction(formData: FormData): Promise<void> {
+  await sendNotificationToRoleAction(formData);
 }

@@ -1,5 +1,21 @@
+import "server-only";
+
 const WINDOW_MS = 60_000;
 const MAX_HITS_DEFAULT = 30;
+
+// Sensitive buckets fail closed when Redis errors (AUTH-03): auth attempts,
+// verification flows, and payment actions must not silently fall back to a
+// per-instance in-memory counter that an attacker can shard across servers.
+function isSensitiveRateLimitKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  return (
+    normalized.startsWith("auth:") ||
+    normalized.includes(":verify") ||
+    normalized.includes("payment")
+  );
+}
+
+let warnedUnconfiguredRedis = false;
 
 // ── In-Memory Store (fallback when Redis is unavailable) ─────────────────────
 type Bucket = { hits: number; resetAt: number };
@@ -83,9 +99,27 @@ export async function checkRateLimit(
       const resetAt = now + ttlMs;
       const remaining = Math.max(maxHits - count, 0);
       return { allowed: count <= maxHits, remaining, resetAt };
-    } catch {
-      // Fall through to in-memory if Redis fails
+    } catch (error) {
+      console.error(
+        "[rate-limiter] Redis error, falling back:",
+        error instanceof Error ? error.message : error,
+        `key=${key}`
+      );
+      if (isSensitiveRateLimitKey(key)) {
+        return {
+          allowed: false,
+          remaining: 0,
+          resetAt: now + WINDOW_MS,
+        };
+      }
+      // Non-sensitive keys fall through to the in-memory store below.
     }
+  } else if (process.env.NODE_ENV === "production" && !warnedUnconfiguredRedis) {
+    warnedUnconfiguredRedis = true;
+    console.error(
+      "[rate-limiter] UPSTASH_REDIS_REST_URL/TOKEN are not configured in production; " +
+        "rate limiting is using the per-instance in-memory fallback."
+    );
   }
 
   // In-memory fallback
@@ -106,7 +140,9 @@ export async function checkRateLimit(
   return { allowed: true, remaining, resetAt: bucket.resetAt };
 }
 
-export function getRateLimitKey(request: Request): string {
+type HeaderGetter = { get(name: string): string | null };
+
+function resolveRateLimitKeyFromHeaders(headers: HeaderGetter): string {
   // Forwarding headers are only trustworthy when the app runs behind a
   // proxy that strips or overwrites client-supplied values. On Vercel the
   // platform rewrites x-forwarded-for itself; self-hosted deployments must
@@ -117,9 +153,9 @@ export function getRateLimitKey(request: Request): string {
   const behindTrustedProxy =
     process.env.VERCEL === "1" || process.env.TRUST_PROXY === "1";
 
-  const forwarded = request.headers.get("x-forwarded-for");
+  const forwarded = headers.get("x-forwarded-for");
   const ip = forwarded?.split(",")[0]?.trim();
-  const realIp = request.headers.get("x-real-ip");
+  const realIp = headers.get("x-real-ip");
 
   if (behindTrustedProxy) {
     if (ip) return ip;
@@ -130,4 +166,17 @@ export function getRateLimitKey(request: Request): string {
   if (ip) return `untrusted:${ip}`;
   if (realIp) return `untrusted:${realIp}`;
   return "untrusted:unknown";
+}
+
+export function getRateLimitKey(request: Request): string {
+  return resolveRateLimitKeyFromHeaders(request.headers);
+}
+
+/**
+ * Server-action equivalent of {@link getRateLimitKey}: derive the per-IP
+ * rate-limit key from `next/headers` instead of a raw x-forwarded-for read,
+ * so trusted/untrusted proxy handling stays in one place (AUTH-02).
+ */
+export function getRateLimitKeyFromHeaders(headers: HeaderGetter): string {
+  return resolveRateLimitKeyFromHeaders(headers);
 }

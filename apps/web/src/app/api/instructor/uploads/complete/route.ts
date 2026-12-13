@@ -4,6 +4,7 @@ import { z } from "zod";
 import { finalizeInstructorUpload } from "@/server/appwrite/instructor-file-upload";
 import { getAuthenticatedManager } from "@/server/appwrite/api-auth";
 import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
+import { verifyUploadBinding } from "@/server/uploads/upload-signature";
 
 export const runtime = "nodejs";
 
@@ -12,16 +13,19 @@ const completeUploadSchema = z.discriminatedUnion("kind", [
     kind: z.literal("course-thumbnail"),
     courseId: z.string().trim().min(1),
     fileId: z.string().trim().min(1),
+    uploadToken: z.string().trim().min(1),
   }),
   z.object({
     kind: z.literal("standalone-resource"),
     resourceId: z.string().trim().min(1),
     fileId: z.string().trim().min(1),
+    uploadToken: z.string().trim().min(1),
   }),
   z.object({
     kind: z.literal("course-resource"),
     resourceId: z.string().trim().min(1),
     fileId: z.string().trim().min(1),
+    uploadToken: z.string().trim().min(1),
   }),
 ]);
 
@@ -48,6 +52,23 @@ export async function POST(request: Request) {
   const parsed = completeUploadSchema.safeParse(json);
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
+  }
+
+  const bindingTargetId =
+    parsed.data.kind === "course-thumbnail"
+      ? parsed.data.courseId
+      : parsed.data.resourceId;
+  if (
+    !verifyUploadBinding(parsed.data.uploadToken, {
+      userId: authenticated.user.$id,
+      targetType: parsed.data.kind,
+      targetId: bindingTargetId,
+    })
+  ) {
+    return NextResponse.json(
+      { error: "Invalid or expired upload token." },
+      { status: 403 }
+    );
   }
 
   const result = await finalizeInstructorUpload({

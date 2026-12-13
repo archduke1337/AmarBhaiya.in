@@ -61,10 +61,10 @@ export function AvatarUploadForm() {
       });
 
       const tokenPayload = (await tokenResponse.json().catch(() => null)) as
-        | { jwt?: string; bucketId?: string; error?: string }
+        | { jwt?: string; bucketId?: string; uploadToken?: string; error?: string }
         | null;
 
-      if (!tokenResponse.ok || !tokenPayload?.jwt || !tokenPayload.bucketId) {
+      if (!tokenResponse.ok || !tokenPayload?.jwt || !tokenPayload.bucketId || !tokenPayload.uploadToken) {
         throw new Error(tokenPayload?.error || "Failed to create upload session.");
       }
 
@@ -86,7 +86,7 @@ export function AvatarUploadForm() {
       const completeResponse = await fetch("/api/avatar/complete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileId: uploaded.$id }),
+        body: JSON.stringify({ fileId: uploaded.$id, uploadToken: tokenPayload.uploadToken }),
       });
 
       const completePayload = (await completeResponse.json().catch(() => null)) as
@@ -134,6 +134,7 @@ export function AvatarUploadForm() {
           ref={inputRef}
           type="file"
           name="file"
+          aria-label="Upload avatar"
           accept=".jpg,.jpeg,.png,.webp"
           disabled={isUploading}
           className="text-xs file:mr-2 file:h-8 file:border file:border-border file:bg-background file:px-3 file:text-xs disabled:opacity-60"
@@ -153,7 +154,14 @@ export function AvatarUploadForm() {
 
       {isUploading ? (
         <div className="space-y-1">
-          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className="h-1.5 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label="Avatar upload progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(progress)}
+          >
             <div
               className="h-full bg-foreground transition-[width]"
               style={{ width: `${progress}%` }}

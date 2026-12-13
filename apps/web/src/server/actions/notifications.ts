@@ -4,6 +4,8 @@ import { ID, Query } from "node-appwrite";
 import { revalidatePath } from "next/cache";
 
 import { requireAuth, requireRole } from "@/server/appwrite/auth";
+import { getUserRole } from "@/server/appwrite/auth-utils";
+import { writeAuditLog } from "@/server/audit";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { listAllRows } from "@/server/appwrite/row-pagination";
 import { createAdminClient } from "@/server/appwrite/server";
@@ -83,7 +85,7 @@ async function writeNotificationEntry(
         type: input.type.trim() || "info",
         title,
         body: input.body?.trim() || "",
-        link: input.link?.trim() || "",
+        link: toNotificationActionUrl(input.link?.trim() || ""),
         isRead: false,
         createdAt: input.createdAt || new Date().toISOString(),
       },
@@ -117,6 +119,39 @@ async function listAllAdminUserIds(users: AdminUsers): Promise<string[]> {
   return userIds;
 }
 
+async function listUserIdsByRole(
+  users: AdminUsers,
+  role: "student" | "instructor" | "moderator" | "admin"
+): Promise<string[]> {
+  const userIds: string[] = [];
+  const pageSize = 100;
+  let offset = 0;
+
+  while (true) {
+    const page = await users.list({
+      queries: [
+        Query.orderDesc("registration"),
+        Query.limit(pageSize),
+        Query.offset(offset),
+      ],
+    });
+
+    for (const user of page.users) {
+      if (getUserRole(user) === role) {
+        userIds.push(user.$id);
+      }
+    }
+
+    if (page.users.length < pageSize) {
+      break;
+    }
+
+    offset += page.users.length;
+  }
+
+  return userIds;
+}
+
 export async function createNotificationEntry(
   input: CreateNotificationInput,
   tablesDB?: AdminTablesDB
@@ -126,7 +161,10 @@ export async function createNotificationEntry(
     return;
   }
 
-  await requireAuth();
+  // No-client path is an admin-facing surface (ADM-01): any signed-in user
+  // must not be able to push notifications to arbitrary recipients. Internal
+  // system callers pass `tablesDB` above and skip this check.
+  await requireRole(["admin"]);
   const adminClient = await createAdminClient();
   await writeNotificationEntry(adminClient.tablesDB, input);
 }
@@ -342,5 +380,67 @@ export async function broadcastNotificationAction(
     return actionSuccess();
   } catch (error) {
     return actionError(error instanceof Error ? error.message : "Failed to broadcast.");
+  }
+}
+
+// ── Send Notification to Role (ADM-12) ──────────────────────────────────────
+
+const NOTIFICATION_ROLES = ["student", "instructor", "moderator", "admin"] as const;
+type NotificationRole = (typeof NOTIFICATION_ROLES)[number];
+
+export async function sendNotificationToRoleAction(
+  formData: FormData
+): Promise<ActionResult<string>> {
+  const { user } = await requireRole(["admin"]);
+
+  const roleRaw = String(formData.get("role") ?? "").trim().toLowerCase();
+  const title = String(formData.get("title") ?? "").trim();
+  const body = String(formData.get("body") ?? "").trim();
+  const link = String(formData.get("link") ?? "").trim();
+  const type = String(formData.get("type") ?? "announcement").trim() || "announcement";
+
+  if (!(NOTIFICATION_ROLES as readonly string[]).includes(roleRaw)) {
+    return actionError("A valid role is required.");
+  }
+  const role = roleRaw as NotificationRole;
+
+  if (!title) return actionError("Title is required.");
+
+  try {
+    const { tablesDB, users } = await createAdminClient();
+
+    const recipientIds = await listUserIdsByRole(users, role);
+    const createdAt = new Date().toISOString();
+
+    await processInBatches(recipientIds, 50, async (userId) => {
+      await createNotificationEntry(
+        {
+          userId,
+          type,
+          title,
+          body,
+          link,
+          createdAt,
+        },
+        tablesDB
+      );
+    });
+
+    await writeAuditLog({
+      actorId: user.$id,
+      actorName: user.name,
+      action: "notification.role_sent",
+      entity: "notification",
+      entityId: role,
+      metadata: { role, recipientCount: recipientIds.length, title, type },
+    });
+
+    revalidatePath("/admin/notifications");
+    revalidatePath("/admin");
+    return actionSuccess(
+      `Notification sent to ${recipientIds.length} ${role}${recipientIds.length === 1 ? "" : "s"}.`
+    );
+  } catch (error) {
+    return actionError(error instanceof Error ? error.message : "Failed to send notification to role.");
   }
 }

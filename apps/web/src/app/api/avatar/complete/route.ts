@@ -13,11 +13,13 @@ import {
   getAvatarFileExtension,
 } from "@/server/uploads/avatar";
 import { deleteUploadedFileIfPresent } from "@/server/uploads/shared";
+import { verifyUploadBinding } from "@/server/uploads/upload-signature";
 
 export const runtime = "nodejs";
 
 const completeAvatarSchema = z.object({
   fileId: z.string().trim().min(1),
+  uploadToken: z.string().trim().min(1),
 });
 
 
@@ -41,6 +43,20 @@ export async function POST(request: Request) {
   try {
     const { account } = await createSessionClient();
     const sessionUser = await account.get();
+
+    if (
+      !verifyUploadBinding(parsed.data.uploadToken, {
+        userId: sessionUser.$id,
+        targetType: "avatar",
+        targetId: sessionUser.$id,
+      })
+    ) {
+      return NextResponse.json(
+        { error: "Invalid or expired upload token." },
+        { status: 403 }
+      );
+    }
+
     const { storage } = await createAdminClient();
 
     const uploadedFile = await storage
@@ -54,24 +70,25 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Uploaded avatar not found." }, { status: 404 });
     }
 
+    // Ownership check FIRST (AUTH F-13): never touch/delete a file until
+    // the caller proves ownership. Files with no permissions cannot be
+    // attributed to the caller, and `role:all` (world-readable) proves
+    // nothing — require a permission naming this user (`user:<id>`) or the
+    // authenticated-users role (`users`). Note: do not delete the file on
+    // failure — it may belong to someone else.
+    const perms = (uploadedFile as { $permissions?: string[] }).$permissions ?? [];
+    const hasOwnership = perms.some(
+      (p) => p.includes(`user:${sessionUser.$id}`) || p.includes("users")
+    );
+    if (perms.length === 0 || !hasOwnership) {
+      return NextResponse.json({ error: "You can only use files you uploaded." }, { status: 403 });
+    }
+
     // Size check (2MB) — JWT pipeline has no server-side limit, enforce here
     const fileSize = Number((uploadedFile as { sizeOriginal?: number }).sizeOriginal ?? (uploadedFile as { size?: number }).size ?? 0);
     if (fileSize > AVATAR_MAX_BYTES) {
       await deleteUploadedFileIfPresent(storage, APPWRITE_CONFIG.buckets.userAvatars, parsed.data.fileId, "AvatarUpload");
       return NextResponse.json({ error: "Avatar too large. Max 2MB." }, { status: 400 });
-    }
-
-    // Ownership check: file must be readable/created by the caller.
-    // With fileSecurity=true, per-file permissions should include the uploader.
-    // If permissions are available, verify caller is in them; otherwise fall back to recency check.
-    const perms = (uploadedFile as { $permissions?: string[] }).$permissions ?? [];
-    if (perms.length > 0) {
-      const callerPerm = `user:${sessionUser.$id}`;
-      const hasCallerPerm = perms.some((p) => p.includes(callerPerm) || p.includes("role:all") || p.includes("users"));
-      // If permissions are explicit and caller not in them, reject (prevents cross-user file reuse)
-      if (!hasCallerPerm && perms.some((p) => p.includes("user:"))) {
-        return NextResponse.json({ error: "You can only use files you uploaded." }, { status: 403 });
-      }
     }
 
     const extension = getAvatarFileExtension(String(uploadedFile.name ?? ""));

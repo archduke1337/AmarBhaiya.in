@@ -6,14 +6,12 @@ import { redirect } from "next/navigation";
 import { createPublicClient, createSessionClient } from "@/server/appwrite/server";
 import { requireAuth } from "@/server/appwrite/auth";
 import { passwordSchema, forgotPasswordSchema } from "@/server/validators/auth";
-import { checkRateLimit } from "@/server/rate-limiter";
+import { checkRateLimit, getRateLimitKeyFromHeaders } from "@/server/rate-limiter";
 import { actionSuccess, actionError } from "@/lib/errors/action-result";
 import type { ActionResult } from "@/lib/errors/action-result";
 
 async function getClientIpKey(): Promise<string> {
-  const h = await headers();
-  const forwarded = h.get("x-forwarded-for");
-  return forwarded?.split(",")[0]?.trim() ?? "unknown";
+  return getRateLimitKeyFromHeaders(await headers());
 }
 
 // ── Send Verification Email ─────────────────────────────────────────────────
@@ -28,7 +26,7 @@ export async function sendVerificationEmailAction(): Promise<ActionResult> {
     return actionError("You must be signed in to verify your email.");
   }
 
-  const rateLimit = await checkRateLimit(`verify-email:${user.$id}`, 3);
+  const rateLimit = await checkRateLimit(`auth:verify-email:${user.$id}`, 3);
   if (!rateLimit.allowed) {
     return actionError("Too many verification emails. Please try again later.");
   }
@@ -59,7 +57,7 @@ export async function confirmEmailVerificationAction(
   secret: string
 ): Promise<ActionResult> {
   const rateLimit = await checkRateLimit(
-    `${await getClientIpKey()}:verify-email-confirm`,
+    `auth:verify-email-confirm:${await getClientIpKey()}`,
     10
   );
   if (!rateLimit.allowed) {
@@ -95,7 +93,7 @@ export async function sendPasswordRecoveryAction(
   }
 
   const rateLimit = await checkRateLimit(
-    `${await getClientIpKey()}:password-recovery`,
+    `auth:password-recovery:${await getClientIpKey()}`,
     3
   );
   if (!rateLimit.allowed) {
@@ -137,7 +135,7 @@ export async function confirmPasswordRecoveryAction(
   }
 
   const rateLimit = await checkRateLimit(
-    `${await getClientIpKey()}:password-recovery-confirm`,
+    `auth:password-recovery-confirm:${await getClientIpKey()}`,
     10
   );
   if (!rateLimit.allowed) {

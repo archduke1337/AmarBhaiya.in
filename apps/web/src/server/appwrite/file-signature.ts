@@ -1,3 +1,5 @@
+import "server-only";
+
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { validateFileMimeType } from "@/lib/utils/sanitize";
 

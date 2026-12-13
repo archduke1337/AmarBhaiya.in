@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { OAuthProvider } from "node-appwrite";
 import { createPublicClient } from "@/server/appwrite/server";
-import { checkRateLimit } from "@/server/rate-limiter";
+import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
 
 export const runtime = "nodejs";
 
@@ -20,7 +21,7 @@ export async function GET(request: NextRequest) {
   const redirect = request.nextUrl.searchParams.get("redirect") ?? "/app/dashboard";
 
   const rateLimit = await checkRateLimit(
-    `${request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown"}:oauth-initiate`,
+    `auth:oauth-initiate:${getRateLimitKey(request)}`,
     10
   );
   if (!rateLimit.allowed) {
@@ -41,8 +42,9 @@ export async function GET(request: NextRequest) {
   try {
     const { account } = await createPublicClient();
     const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://amarbhaiya.in";
-    // Generate state for CSRF protection (bound to redirect)
-    const state = Buffer.from(JSON.stringify({ r: sanitizedRedirect, t: Date.now() })).toString("base64url");
+    // Unguessable CSRF nonce (AUTH-06): the redirect target travels in the
+    // success URL itself; the callback only has to match state to cookie.
+    const state = randomUUID();
 
     const oauthUrl = await account.createOAuth2Token({
       provider: OAUTH_MAP[provider],

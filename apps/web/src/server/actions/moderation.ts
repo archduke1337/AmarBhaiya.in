@@ -5,8 +5,10 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { requireRole } from "@/server/appwrite/auth";
+import { getUserRole } from "@/server/appwrite/auth-utils";
 import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { createAdminClient } from "@/server/appwrite/server";
+import { writeAuditLog } from "@/server/audit";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
 
 const applyModerationSchema = z.object({
@@ -34,7 +36,7 @@ const resolveModerationSchema = z.object({
 });
 
 export async function applyModerationAction(formData: FormData): Promise<ActionResult> {
-  const { user } = await requireRole(["admin", "moderator"]);
+  const { user, role } = await requireRole(["admin", "moderator"]);
 
   const parsed = applyModerationSchema.safeParse({
     targetUserId: String(formData.get("targetUserId") ?? ""),
@@ -70,15 +72,30 @@ export async function applyModerationAction(formData: FormData): Promise<ActionR
   const { tablesDB, users } = await createAdminClient();
 
   let targetUserName = parsed.data.targetUserName || parsed.data.targetUserId;
+  let targetRole: ReturnType<typeof getUserRole> | null = null;
   try {
     const targetUser = await users.get({ userId: parsed.data.targetUserId });
     targetUserName = targetUser.name || targetUser.email || targetUserName;
+    targetRole = getUserRole(targetUser);
   } catch {
     // Fall back to the submitted display name when the user record is unavailable.
   }
 
+  // Hierarchy (ADM-03): moderators may not act on admins or instructors;
+  // admins may act on anyone. If a moderator's target role cannot be
+  // verified, fail closed instead of guessing.
+  if (role === "moderator") {
+    if (!targetRole) {
+      return actionError("Unable to verify the target user's role.");
+    }
+    if (targetRole === "admin" || targetRole === "instructor") {
+      return actionError("Moderators cannot moderate admins or instructors.");
+    }
+  }
+
+  let createdModerationActionId = "";
   try {
-    await tablesDB.createRow({
+    const createdAction = await tablesDB.createRow({
       databaseId: APPWRITE_CONFIG.databaseId,
       tableId: APPWRITE_CONFIG.tables.moderationActions,
       rowId: ID.unique(),
@@ -97,6 +114,7 @@ export async function applyModerationAction(formData: FormData): Promise<ActionR
         revertedBy: "",
       },
     });
+    createdModerationActionId = createdAction.$id;
   } catch (error) {
     console.error(
       error instanceof Error ? error.message : "Failed to apply moderation action."
@@ -118,6 +136,19 @@ export async function applyModerationAction(formData: FormData): Promise<ActionR
       // Ignore thread pin sync failures and keep moderation action record.
     }
   }
+
+  await writeAuditLog({
+    actorId: user.$id,
+    actorName: user.name,
+    action: "moderation.applied",
+    entity: "moderation_action",
+    entityId: createdModerationActionId,
+    metadata: {
+      moderationAction: parsed.data.action,
+      targetUserId: parsed.data.targetUserId,
+      scope: parsed.data.scope,
+    },
+  });
 
   revalidatePath("/moderator/reports");
   revalidatePath("/moderator");
@@ -142,6 +173,17 @@ export async function resolveModerationAction(formData: FormData): Promise<Actio
 
   const { tablesDB } = await createAdminClient();
 
+  const existingAction = (await tablesDB
+    .getRow({
+      databaseId: APPWRITE_CONFIG.databaseId,
+      tableId: APPWRITE_CONFIG.tables.moderationActions,
+      rowId: parsed.data.actionId,
+    })
+    .catch(() => null)) as Record<string, unknown> | null;
+  if (!existingAction) {
+    return actionError("Moderation action not found.");
+  }
+
   try {
     await tablesDB.updateRow({
       databaseId: APPWRITE_CONFIG.databaseId,
@@ -158,6 +200,37 @@ export async function resolveModerationAction(formData: FormData): Promise<Actio
     );
     return actionError("Failed to resolve moderation action.");
   }
+
+  // Undo pin state (ADM-03): resolving a `pin` unpins the thread and
+  // resolving an `unpin` re-pins it.
+  const existingModerationAction = String(existingAction.action ?? "");
+  const existingEntityType = String(existingAction.entityType ?? "");
+  const existingEntityId = String(existingAction.entityId ?? "");
+  if (
+    (existingModerationAction === "pin" || existingModerationAction === "unpin") &&
+    existingEntityType.toLowerCase().includes("thread") &&
+    existingEntityId
+  ) {
+    try {
+      await tablesDB.updateRow({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.forumThreads,
+        rowId: existingEntityId,
+        data: { isPinned: existingModerationAction === "unpin" },
+      });
+    } catch {
+      // Keep the resolved moderation record even if pin sync fails.
+    }
+  }
+
+  await writeAuditLog({
+    actorId: user.$id,
+    actorName: user.name,
+    action: "moderation.resolved",
+    entity: "moderation_action",
+    entityId: parsed.data.actionId,
+    metadata: { moderationAction: existingModerationAction },
+  });
 
   revalidatePath("/moderator/reports");
   revalidatePath("/moderator");

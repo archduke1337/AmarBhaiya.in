@@ -89,10 +89,10 @@ export function DirectAppwriteUploadForm({
       });
 
       const tokenPayload = (await tokenResponse.json().catch(() => null)) as
-        | { jwt?: string; bucketId?: string; error?: string }
+        | { jwt?: string; bucketId?: string; uploadToken?: string; error?: string }
         | null;
 
-      if (!tokenResponse.ok || !tokenPayload?.jwt || !tokenPayload.bucketId) {
+      if (!tokenResponse.ok || !tokenPayload?.jwt || !tokenPayload.bucketId || !tokenPayload.uploadToken) {
         throw new Error(tokenPayload?.error || "Failed to create upload session.");
       }
 
@@ -117,6 +117,7 @@ export function DirectAppwriteUploadForm({
         body: JSON.stringify({
           kind,
           fileId: uploaded.$id,
+          uploadToken: tokenPayload.uploadToken,
           ...(courseId ? { courseId } : {}),
           ...(resourceId ? { resourceId } : {}),
         }),

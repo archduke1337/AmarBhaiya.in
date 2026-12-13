@@ -18,6 +18,7 @@ import {
   isAllowedInstructorUploadExtension,
 } from "@/server/uploads/instructor-file";
 import { deleteUploadedFileIfPresent } from "@/server/uploads/shared";
+import { verifyUploadBinding } from "@/server/uploads/upload-signature";
 import { validateStoredAppwriteFileSignature } from "@/server/appwrite/file-signature";
 import type { Role } from "@/lib/utils/constants";
 
@@ -31,6 +32,10 @@ type UploadTargetInput = {
 
 type FinalizeInstructorUploadInput = UploadTargetInput & {
   uploadedFileId: string;
+  // ADM-06: present on the direct-upload complete route; verified here as
+  // defense-in-depth. Absent on the server-action upload path, which
+  // uploads the file itself and needs no binding token.
+  uploadToken?: string;
 };
 
 type FinalizeInstructorUploadResult =
@@ -95,7 +100,22 @@ export async function getManageableInstructorUploadTarget(
 export async function finalizeInstructorUpload(
   input: FinalizeInstructorUploadInput
 ): Promise<FinalizeInstructorUploadResult> {
-  const { kind, uploadedFileId, userId, role, courseId, resourceId } = input;
+  const { kind, uploadedFileId, userId, role, courseId, resourceId, uploadToken } = input;
+
+  if (uploadToken !== undefined) {
+    const bindingTargetId =
+      kind === "course-thumbnail" ? courseId ?? "" : resourceId ?? "";
+    if (
+      !verifyUploadBinding(uploadToken, {
+        userId,
+        targetType: kind,
+        targetId: bindingTargetId,
+      })
+    ) {
+      return { success: false, status: 403, error: "Invalid or expired upload token." };
+    }
+  }
+
   const bucketId = INSTRUCTOR_UPLOAD_BUCKETS[kind];
   const { storage, tablesDB } = await createAdminClient();
 

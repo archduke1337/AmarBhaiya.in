@@ -3,7 +3,11 @@
 import { useState, useMemo } from "react";
 import { Search, Filter } from "lucide-react";
 
-import { updateUserRoleFormAction } from "@/server/actions/form-wrappers";
+import {
+  updateUserRoleFormAction,
+  setUserStatusFormAction,
+  revokeUserSessionsFormAction,
+} from "@/server/actions/form-wrappers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +23,13 @@ type UserItem = {
 const selectClassName =
   "h-10 flex-1 rounded-[calc(var(--radius)+2px)] border border-border bg-input px-3 text-xs font-semibold text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40";
 
-export function UsersTable({ users }: { users: UserItem[] }) {
+export function UsersTable({
+  users,
+  currentUserId = "",
+}: {
+  users: UserItem[];
+  currentUserId?: string;
+}) {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("all");
 
@@ -95,7 +105,7 @@ export function UsersTable({ users }: { users: UserItem[] }) {
           <span>Email</span>
           <span>Role</span>
           <span>Status</span>
-          <span>Assign Role</span>
+          <span>Role &amp; Access</span>
         </div>
 
         {filtered.length === 0 ? (
@@ -131,22 +141,87 @@ export function UsersTable({ users }: { users: UserItem[] }) {
                   {user.status}
                 </span>
 
-                <form action={updateUserRoleFormAction} className="flex items-center gap-2">
-                  <input type="hidden" name="userId" value={user.id} />
-                  <select
-                    name="role"
-                    defaultValue={user.role}
-                    className={selectClassName}
-                  >
-                    <option value="student">Student</option>
-                    <option value="moderator">Moderator</option>
-                    <option value="instructor">Instructor</option>
-                    <option value="admin">Admin</option>
-                  </select>
-                  <Button type="submit" variant="secondary" size="xs">
-                    Set
-                  </Button>
-                </form>
+                <div className="flex flex-col gap-2">
+                  <form action={updateUserRoleFormAction} className="flex items-center gap-2">
+                    <input type="hidden" name="userId" value={user.id} />
+                    <select
+                      name="role"
+                      defaultValue={user.role}
+                      className={selectClassName}
+                    >
+                      <option value="student">Student</option>
+                      <option value="moderator">Moderator</option>
+                      <option value="instructor">Instructor</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                    <Button type="submit" variant="secondary" size="xs">
+                      Set
+                    </Button>
+                  </form>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <form
+                      action={setUserStatusFormAction}
+                      onSubmit={(e) => {
+                        const message =
+                          user.status === "active"
+                            ? `Block ${user.name}? They will no longer be able to sign in.`
+                            : `Unblock ${user.name}?`;
+                        if (!confirm(message)) {
+                          e.preventDefault();
+                        }
+                      }}
+                    >
+                      <input type="hidden" name="userId" value={user.id} />
+                      <input
+                        type="hidden"
+                        name="status"
+                        value={user.status === "active" ? "blocked" : "active"}
+                      />
+                      <Button
+                        type="submit"
+                        variant={user.status === "active" ? "destructive" : "outline"}
+                        size="xs"
+                        disabled={currentUserId.length > 0 && user.id === currentUserId}
+                        title={
+                          currentUserId.length > 0 && user.id === currentUserId
+                            ? "You cannot block your own account"
+                            : undefined
+                        }
+                      >
+                        {user.status === "active" ? "Block" : "Unblock"}
+                      </Button>
+                    </form>
+
+                    <form
+                      action={revokeUserSessionsFormAction}
+                      onSubmit={(e) => {
+                        if (
+                          !confirm(
+                            `Revoke all sessions for ${user.name}? They will need to sign in again.`
+                          )
+                        ) {
+                          e.preventDefault();
+                        }
+                      }}
+                    >
+                      <input type="hidden" name="userId" value={user.id} />
+                      <Button
+                        type="submit"
+                        variant="ghost"
+                        size="xs"
+                        disabled={currentUserId.length > 0 && user.id === currentUserId}
+                        title={
+                          currentUserId.length > 0 && user.id === currentUserId
+                            ? "You cannot revoke your own sessions"
+                            : undefined
+                        }
+                      >
+                        Force logout
+                      </Button>
+                    </form>
+                  </div>
+                </div>
               </div>
             ))}
           </div>

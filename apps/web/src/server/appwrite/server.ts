@@ -1,4 +1,4 @@
-"use server";
+import "server-only";
 
 import { Client, Account, TablesDB, Storage, Users } from "node-appwrite";
 import { cookies } from "next/headers";

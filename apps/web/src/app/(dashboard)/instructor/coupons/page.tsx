@@ -11,6 +11,7 @@ import {
   createCouponFormAction,
   toggleCouponFormAction,
   deleteCouponFormAction,
+  updateCouponFormAction,
 } from "@/server/actions/form-wrappers";
 import { PageHeader, EmptyState } from "@/components/dashboard";
 import { Badge } from "@/components/ui/badge";
@@ -278,6 +279,65 @@ export default async function InstructorCouponsPage() {
                     </button>
                   </form>
                 </div>
+
+                <details className="md:col-span-full">
+                  <summary className="cursor-pointer text-xs font-semibold text-muted-foreground hover:text-foreground">
+                    Edit coupon
+                  </summary>
+                  <form action={updateCouponFormAction} className="mt-3 flex flex-wrap items-end gap-3">
+                    <input type="hidden" name="couponId" value={coupon.id} />
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-muted-foreground">
+                      Value
+                      <input
+                        name="value"
+                        type="number"
+                        min="1"
+                        step="any"
+                        required
+                        defaultValue={coupon.value}
+                        className="input-field h-9 w-24 px-2 text-sm rounded-lg border border-border/40 bg-background"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-muted-foreground">
+                      Max uses
+                      <input
+                        name="maxUses"
+                        type="number"
+                        min="1"
+                        step="1"
+                        required
+                        defaultValue={coupon.maxUses}
+                        className="input-field h-9 w-24 px-2 text-sm rounded-lg border border-border/40 bg-background"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-muted-foreground">
+                      Expiry (optional)
+                      <input
+                        name="expiresAt"
+                        type="date"
+                        defaultValue={coupon.expiresAt ? coupon.expiresAt.slice(0, 10) : ""}
+                        className="input-field h-9 px-2 text-sm rounded-lg border border-border/40 bg-background"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-semibold text-muted-foreground">
+                      Status
+                      <select
+                        name="isActive"
+                        defaultValue={coupon.isActive ? "true" : "false"}
+                        className="input-field--select h-9 px-2 text-sm rounded-lg border border-border/40 bg-background"
+                      >
+                        <option value="true">Active</option>
+                        <option value="false">Inactive</option>
+                      </select>
+                    </label>
+                    <button
+                      type="submit"
+                      className="inline-flex min-h-11 items-center rounded-lg bg-foreground px-4 text-sm font-bold text-background"
+                    >
+                      Save changes
+                    </button>
+                  </form>
+                </details>
               </div>
             ))}
           </div>

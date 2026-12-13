@@ -15,6 +15,7 @@ import { parseLineSeparatedList } from "@/lib/utils/form-lists";
 import { sanitizeHtml } from "@/lib/utils/sanitize";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
 import { handleActionError } from "@/lib/errors/error-handler";
+import { getActiveModerationBlock } from "@/server/moderation-enforcement";
 
 const createForumThreadSchema = z.object({
   forumCatId: z.string().min(1, "Category is required."),
@@ -94,6 +95,11 @@ export async function createForumThreadAction(
     const issues = parsed.error.issues.map((i) => i.message).join(", ");
     return actionError(issues);
   }
+
+  // Active mute/timeout enforcement (ADM-03): thread creation lives here,
+  // reply creation is enforced in community.ts createForumReplyAction.
+  const moderationBlock = await getActiveModerationBlock(user.$id);
+  if (moderationBlock) return actionError(moderationBlock);
 
   try {
     const { tablesDB } = await createSessionClient();

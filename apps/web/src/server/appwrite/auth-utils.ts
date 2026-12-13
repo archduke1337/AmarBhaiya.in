@@ -5,6 +5,15 @@ import type { Role } from "@/lib/utils/constants";
 
 interface AppwriteUserLike {
   labels?: string[];
+  status?: unknown;
+}
+
+// ── Suspended Account Check (AUTH-01) ────────────────────────────────────────
+// Appwrite sets `status === false` for blocked/suspended users. A suspended
+// user must be treated as unauthenticated everywhere (RSC, API, proxy).
+
+export function isSuspended(user: AppwriteUserLike | null | undefined): boolean {
+  return Boolean(user) && user?.status === false;
 }
 
 // ── Get User Role ──────────────────────────────────────────────────────────

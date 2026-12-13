@@ -1,12 +1,8 @@
 import { NextResponse } from "next/server";
-import { createSessionClient } from "@/server/appwrite/server";
+
+import { getApiUser } from "@/server/appwrite/api-auth";
 
 export async function GET() {
-  try {
-    const { account } = await createSessionClient();
-    await account.get();
-    return NextResponse.json({ authenticated: true });
-  } catch {
-    return NextResponse.json({ authenticated: false });
-  }
+  const user = await getApiUser();
+  return NextResponse.json({ authenticated: Boolean(user) });
 }
