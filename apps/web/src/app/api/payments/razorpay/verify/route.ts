@@ -8,7 +8,7 @@ import { createAdminClient } from "@/server/appwrite/server";
 import { checkRateLimit, getRateLimitKey } from "@/server/rate-limiter";
 import { getCourseDetailPaths } from "@/lib/utils/cache-paths";
 import { reconcileCoursePayment } from "@/server/payments/course-payment";
-import { verifyRazorpayPaymentSignature } from "@/server/payments/razorpay";
+import { getRazorpayClient, verifyRazorpayPaymentSignature } from "@/server/payments/razorpay";
 import { revalidateEach } from "@/lib/utils/revalidate";
 import { recordCouponUsageForPayment } from "@/server/payments/coupon-usage";
 
@@ -59,13 +59,27 @@ export async function POST(request: Request) {
     );
   }
 
-  if (
-    !verifyRazorpayPaymentSignature({
+  // PAY-01: signature verification reads Razorpay credentials and throws on
+  // missing config — surface that as a 500 JSON error, not an unhandled throw.
+  let signatureValid: boolean;
+  try {
+    signatureValid = verifyRazorpayPaymentSignature({
       orderId: parsed.data.orderId,
       paymentId: parsed.data.paymentId,
       signature: parsed.data.signature,
-    })
-  ) {
+    });
+  } catch (error) {
+    console.error("[Razorpay Verify] signature verification unavailable", {
+      orderId: parsed.data.orderId,
+      paymentId: parsed.data.paymentId,
+      reason: error instanceof Error ? error.message : "configuration error",
+    });
+    return NextResponse.json(
+      { error: "Payment verification is temporarily unavailable." },
+      { status: 500 }
+    );
+  }
+  if (!signatureValid) {
     return NextResponse.json({ error: "Invalid payment signature" }, { status: 400 });
   }
 
@@ -99,7 +113,10 @@ export async function POST(request: Request) {
 
     const existingStatus =
       typeof existingPayment.status === "string" ? existingPayment.status : "pending";
-    if (existingStatus === "failed" || existingStatus === "refunded") {
+    // PAY-03: "refunded" is always terminal. A "failed" row may recover below
+    // ONLY if the provider fetch proves the payment was captured for the
+    // exact local amount/currency.
+    if (existingStatus === "refunded") {
       return NextResponse.json(
         { error: "This payment can no longer be verified." },
         { status: 409 }
@@ -108,6 +125,96 @@ export async function POST(request: Request) {
 
     if (typeof existingPayment.courseId !== "string" || !existingPayment.courseId) {
       return NextResponse.json({ error: "Payment course is missing." }, { status: 409 });
+    }
+
+    // PAY-01: never trust the client callback alone — fetch the provider
+    // payment and require captured + exact integer-paise amount + currency
+    // match against the local row BEFORE reconciling. No reconcile on mismatch.
+    let providerPayment: { status?: unknown; amount?: unknown; currency?: unknown };
+    try {
+      providerPayment = (await getRazorpayClient().payments.fetch(parsed.data.paymentId)) as {
+        status?: unknown;
+        amount?: unknown;
+        currency?: unknown;
+      };
+    } catch (error) {
+      console.error("[Razorpay Verify] provider payment fetch failed", {
+        orderId: parsed.data.orderId,
+        paymentId: parsed.data.paymentId,
+        reason: error instanceof Error ? error.message : "fetch failed",
+      });
+      return NextResponse.json(
+        { error: "Could not confirm the payment with the provider. Please try again." },
+        { status: 502 }
+      );
+    }
+
+    const providerStatus = String(providerPayment.status ?? "");
+    const providerAmountRaw = Number(providerPayment.amount);
+    const providerAmount = Number.isFinite(providerAmountRaw) ? Math.round(providerAmountRaw) : null;
+    const providerCurrency = String(providerPayment.currency ?? "").toUpperCase();
+    const expectedAmount =
+      typeof existingPayment.amount === "number" && Number.isFinite(existingPayment.amount)
+        ? Math.round(existingPayment.amount)
+        : null;
+    const expectedCurrency = String(existingPayment.currency ?? "").toUpperCase() || "INR";
+
+    if (providerStatus !== "captured") {
+      console.error("[Razorpay Verify] provider payment not captured", {
+        orderId: parsed.data.orderId,
+        paymentId: parsed.data.paymentId,
+        providerStatus,
+        existingStatus,
+      });
+      if (existingStatus === "failed") {
+        return NextResponse.json(
+          { error: "This payment can no longer be verified." },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json(
+        { error: "Payment has not been captured yet. Please wait or retry." },
+        { status: 402 }
+      );
+    }
+
+    if (
+      expectedAmount === null ||
+      providerAmount === null ||
+      providerAmount !== expectedAmount ||
+      providerCurrency !== expectedCurrency
+    ) {
+      console.error("[Razorpay Verify] provider payment amount/currency mismatch", {
+        orderId: parsed.data.orderId,
+        paymentId: parsed.data.paymentId,
+        providerAmount,
+        expectedAmount,
+        providerCurrency,
+        expectedCurrency,
+        existingStatus,
+      });
+      if (existingStatus === "failed") {
+        return NextResponse.json(
+          { error: "This payment can no longer be verified." },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json(
+        { error: "Payment amount could not be verified." },
+        { status: 402 }
+      );
+    }
+
+    // PAY-03: failed rows recover only here — captured + amount/currency match
+    // have just been proven against the provider.
+    const allowTerminalRecovery = existingStatus === "failed";
+    if (allowTerminalRecovery) {
+      console.warn("[Razorpay Verify] recovering failed payment from provider capture", {
+        orderId: parsed.data.orderId,
+        paymentId: parsed.data.paymentId,
+        providerAmount,
+        providerCurrency,
+      });
     }
 
     const result = await reconcileCoursePayment({
@@ -122,7 +229,31 @@ export async function POST(request: Request) {
         typeof existingPayment?.currency === "string" && existingPayment.currency.length > 0
           ? existingPayment.currency
           : "INR",
+      providerAmount,
+      providerCurrency,
+      providerStatus,
+      allowTerminalRecovery,
     });
+
+    if (result.amountMismatch) {
+      console.error("[Razorpay Verify] reconcile amount mismatch", {
+        orderId: parsed.data.orderId,
+        paymentId: parsed.data.paymentId,
+        providerAmount,
+        expectedAmount,
+      });
+      return NextResponse.json(
+        { error: "Payment amount could not be verified." },
+        { status: 402 }
+      );
+    }
+
+    if (result.finalStatus !== "completed") {
+      return NextResponse.json(
+        { error: "Payment could not be completed." },
+        { status: 409 }
+      );
+    }
 
     // Coupon redemption is tied to this local payment row and committed
     // atomically with its idempotency marker.
@@ -135,8 +266,16 @@ export async function POST(request: Request) {
       await recordCouponUsageForPayment(tablesDB, {
         paymentId: result.paymentId,
         couponCode: storedCouponCode,
-      }).catch(() => {
-        // Payment completion remains authoritative if coupon accounting is retried.
+      }).catch((error) => {
+        // Payment completion remains authoritative if coupon accounting is
+        // retried, but surface the failure instead of swallowing it silently.
+        console.error("[Razorpay Verify] coupon usage recording failed", {
+          orderId: parsed.data.orderId,
+          paymentId: parsed.data.paymentId,
+          localPaymentId: result.paymentId,
+          couponCode: storedCouponCode,
+          reason: error instanceof Error ? error.message : "unknown error",
+        });
       });
     }
 

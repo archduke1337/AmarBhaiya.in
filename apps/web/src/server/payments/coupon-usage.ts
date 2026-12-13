@@ -57,7 +57,9 @@ export async function recordCouponUsageForPayment(
     }
 
     const usedCount = Number(coupon.usedCount ?? 0);
-    const maxUses = Number(coupon.maxUses ?? 0);
+    // PAY-04: schema/setup default for maxUses is 100 (not 0, which would
+    // make every legacy row with a null maxUses permanently exhausted).
+    const maxUses = Number(coupon.maxUses ?? 100);
     if (!Number.isFinite(usedCount) || !Number.isFinite(maxUses) || usedCount >= maxUses) {
       await tablesDB.updateTransaction({ transactionId: transaction.$id, rollback: true });
       return false;

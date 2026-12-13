@@ -40,9 +40,10 @@ function normalizePaymentStatus(value: unknown): PaymentStatus | null {
     : null;
 }
 
-function canTransitionPaymentStatus(
+export function canTransitionPaymentStatus(
   currentStatus: PaymentStatus | null,
-  nextStatus: PaymentStatus
+  nextStatus: PaymentStatus,
+  allowTerminalRecovery = false
 ): boolean {
   if (currentStatus === null) {
     return nextStatus === "pending";
@@ -58,7 +59,10 @@ function canTransitionPaymentStatus(
     case "completed":
       return nextStatus === "refunded";
     case "failed":
-      return false;
+      // PAY-03: terminal recovery is opt-in and caller-asserted (verify route
+      // only enables it after fetching a captured, amount-matching provider
+      // payment). "refunded" is always terminal — money was returned.
+      return allowTerminalRecovery && nextStatus === "completed";
     case "refunded":
       return false;
     default:
@@ -145,6 +149,10 @@ export async function reconcileCoursePayment({
   accessModel,
   amount,
   currency,
+  providerAmount,
+  providerCurrency,
+  providerStatus,
+  allowTerminalRecovery,
 }: {
   tablesDB: TablesDbClient;
   providerRef: string;
@@ -155,6 +163,13 @@ export async function reconcileCoursePayment({
   accessModel?: string | null;
   amount?: number | null;
   currency?: string | null;
+  // PAY-02: provider-reported charge (paise/currency) used for mismatch checks.
+  providerAmount?: number | null;
+  providerCurrency?: string | null;
+  // PAY-03: provider payment status (e.g. "captured") asserted by the caller.
+  providerStatus?: string | null;
+  // PAY-03: permit failed->completed recovery (never out of "refunded").
+  allowTerminalRecovery?: boolean;
 }): Promise<{
     paymentId: string | null;
     courseId: string | null;
@@ -163,6 +178,8 @@ export async function reconcileCoursePayment({
     enrollmentUpdated: boolean;
     finalStatus: PaymentStatus | null;
     paymentFound: boolean;
+    amountMismatch: boolean;
+    transitionIgnored: boolean;
 }> {
   const paymentRows = await findPaymentsByProviderRef(
     tablesDB,
@@ -187,8 +204,13 @@ export async function reconcileCoursePayment({
     typeof existingPayment?.courseId === "string" && existingPayment.courseId.length > 0
       ? existingPayment.courseId
       : courseId ?? null;
+  const localAmount = toNumberOrNull(existingPayment?.amount);
+  const providerAmountValue =
+    providerAmount === null || providerAmount === undefined
+      ? null
+      : toNumberOrNull(providerAmount);
   let resolvedAmount =
-    toNumberOrNull(existingPayment?.amount) ?? toNumberOrNull(amount) ?? null;
+    localAmount ?? providerAmountValue ?? toNumberOrNull(amount) ?? null;
   const resolvedCurrency =
     typeof existingPayment?.currency === "string" && existingPayment.currency.length > 0
       ? existingPayment.currency
@@ -213,14 +235,66 @@ export async function reconcileCoursePayment({
       );
 
       if (resolvedAmount === null) {
-        const coursePrice = toNumberOrNull(course.price) ?? 0;
-        resolvedAmount = Math.max(0, Math.round(coursePrice * 100));
+        // PAY-02: course.price fallback only when the course row was actually
+        // found AND carries a numeric price. Never fabricate a 0 amount.
+        const coursePrice = toNumberOrNull(course.price);
+        if (coursePrice !== null) {
+          resolvedAmount = Math.max(0, Math.round(coursePrice * 100));
+        }
       }
     }
   }
 
+  // PAY-02: provider-vs-local amount/currency mismatch blocks completion.
+  // Only applies to "completed" transitions and only when BOTH amounts are
+  // present (a missing local amount falls back to provider/course price).
+  const localCurrency =
+    typeof existingPayment?.currency === "string" && existingPayment.currency.length > 0
+      ? existingPayment.currency.toUpperCase()
+      : null;
+  const providerCurrencyValue =
+    typeof providerCurrency === "string" && providerCurrency.length > 0
+      ? providerCurrency.toUpperCase()
+      : null;
+  const amountMismatch =
+    status === "completed" &&
+    localAmount !== null &&
+    providerAmountValue !== null &&
+    (Math.round(localAmount) !== Math.round(providerAmountValue) ||
+      (localCurrency !== null &&
+        providerCurrencyValue !== null &&
+        localCurrency !== providerCurrencyValue));
+  if (amountMismatch) {
+    console.error("[Payments] amount mismatch — completion blocked", {
+      providerRef,
+      providerPaymentId: providerPaymentId ?? null,
+      paymentId,
+      localAmount,
+      providerAmount: providerAmountValue,
+      localCurrency,
+      providerCurrency: providerCurrencyValue,
+    });
+  }
+
+  // PAY-03: failed->completed recovery only when the caller asserts it AND
+  // the provider payment is captured. "refunded" never recovers.
+  const terminalRecovery =
+    allowTerminalRecovery === true &&
+    !amountMismatch &&
+    (providerStatus === undefined || providerStatus === null || providerStatus === "captured") &&
+    currentStatus === "failed" &&
+    status === "completed";
+  if (terminalRecovery) {
+    console.warn("[Payments] terminal recovery failed->completed", {
+      providerRef,
+      providerPaymentId: providerPaymentId ?? null,
+      paymentId,
+      providerStatus: providerStatus ?? null,
+    });
+  }
+
   let transitionAccepted = existingPayment
-    ? canTransitionPaymentStatus(currentStatus, status)
+    ? !amountMismatch && canTransitionPaymentStatus(currentStatus, status, terminalRecovery)
     : false;
   let finalStatus: PaymentStatus | null = existingPayment
     ? transitionAccepted
@@ -232,7 +306,9 @@ export async function reconcileCoursePayment({
   if (!existingPayment) {
     // No local payment row (e.g., webhook arrived before create-order, or client never created one).
     // For completed payments with valid user/course, create the missing row so enrollment can follow.
-    if (status === "completed" && resolvedUserId && resolvedCourseId) {
+    // PAY-02: never create a completed row with a silently-fabricated 0
+    // amount. If no amount is resolvable (local/provider/course price), skip.
+    if (status === "completed" && resolvedUserId && resolvedCourseId && resolvedAmount !== null) {
       try {
         const newId = ID.unique();
         await tablesDB.createRow({
@@ -242,7 +318,7 @@ export async function reconcileCoursePayment({
           data: {
             userId: resolvedUserId,
             courseId: resolvedCourseId,
-            amount: resolvedAmount ?? 0,
+            amount: resolvedAmount as number,
             currency: resolvedCurrency,
             method: "razorpay",
             status: "completed",
@@ -257,7 +333,7 @@ export async function reconcileCoursePayment({
         transitionAccepted = true;
         createdMissingPayment = true;
         // fabricate an existingPayment for downstream logic
-        existingPayment = { $id: newId, userId: resolvedUserId, courseId: resolvedCourseId, status: "completed" } as PaymentRow;
+        existingPayment = { $id: newId, userId: resolvedUserId, courseId: resolvedCourseId, status: "completed", amount: resolvedAmount as number, currency: resolvedCurrency } as PaymentRow;
         currentStatus = "completed";
       } catch (e) {
         console.warn(
@@ -280,9 +356,11 @@ export async function reconcileCoursePayment({
       );
     }
   } else if (!transitionAccepted) {
-    console.warn(
-      `[Payments] Ignoring disallowed payment transition ${currentStatus ?? "unknown"} -> ${status} for providerRef ${providerRef}.`
-    );
+    if (!amountMismatch) {
+      console.warn(
+        `[Payments] Ignoring disallowed payment transition ${currentStatus ?? "unknown"} -> ${status} for providerRef ${providerRef}.`
+      );
+    }
   } else {
     const paymentData: Record<string, unknown> = {
       currency: resolvedCurrency,
@@ -333,6 +411,17 @@ export async function reconcileCoursePayment({
   let enrollmentCreated = false;
   let enrollmentUpdated = false;
 
+  // PAY-06: entitlement type recorded on the enrollment. A direct paid course
+  // purchase is a "paid" entitlement even when the course's accessModel is
+  // "subscription" (the purchase creates no subscriptions row, so recording
+  // "subscription" + isActive would either grant permanent access via the
+  // enrollment shortcut in access.ts or, once that shortcut is gated, deny a
+  // paying user entirely). Subscription-derived enrollments (created by
+  // subscription flows, accessModel "subscription", no paymentId) must NOT be
+  // treated as permanent — see access.ts PAY-06 ordering.
+  const enrollmentAccessModel =
+    resolvedAccessModel === "subscription" ? "paid" : resolvedAccessModel;
+
   if (
     transitionAccepted &&
     resolvedUserId &&
@@ -354,7 +443,7 @@ export async function reconcileCoursePayment({
       const shouldUpdate =
         existingEnrollment.isActive === false ||
         String(existingEnrollment.paymentId ?? "") !== nextPaymentId ||
-        String(existingEnrollment.accessModel ?? "") !== resolvedAccessModel ||
+        String(existingEnrollment.accessModel ?? "") !== enrollmentAccessModel ||
         String(existingEnrollment.status ?? "active") !== nextStatus;
 
       if (shouldUpdate) {
@@ -364,7 +453,7 @@ export async function reconcileCoursePayment({
           rowId: existingEnrollment.$id,
           data: {
             paymentId: nextPaymentId,
-            accessModel: resolvedAccessModel,
+            accessModel: enrollmentAccessModel,
             isActive: true,
             status: nextStatus,
           },
@@ -381,7 +470,7 @@ export async function reconcileCoursePayment({
           courseId: resolvedCourseId,
           enrolledAt: new Date().toISOString(),
           paymentId: nextPaymentId,
-          accessModel: resolvedAccessModel,
+          accessModel: enrollmentAccessModel,
           isActive: true,
           completedLessons: 0,
           progress: 0,
@@ -408,7 +497,7 @@ export async function reconcileCoursePayment({
       const shouldUpdate =
         isEnrollmentActive(existingEnrollment) ||
         String(existingEnrollment.paymentId ?? "") !== nextPaymentId ||
-        String(existingEnrollment.accessModel ?? "") !== resolvedAccessModel;
+        String(existingEnrollment.accessModel ?? "") !== enrollmentAccessModel;
 
       if (shouldUpdate) {
         await tablesDB.updateRow({
@@ -417,7 +506,7 @@ export async function reconcileCoursePayment({
           rowId: existingEnrollment.$id,
           data: {
             paymentId: nextPaymentId,
-            accessModel: resolvedAccessModel,
+            accessModel: enrollmentAccessModel,
             isActive: false,
             status: "cancelled",
           },
@@ -435,5 +524,7 @@ export async function reconcileCoursePayment({
     enrollmentUpdated,
     finalStatus,
     paymentFound,
+    amountMismatch,
+    transitionIgnored: Boolean(existingPayment && !amountMismatch && !transitionAccepted && finalStatus !== status),
   };
 }

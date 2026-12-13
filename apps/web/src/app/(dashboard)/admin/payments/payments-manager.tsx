@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -23,6 +24,7 @@ import {
   updatePaymentStatusAction,
   processRefundAction,
   sendPaymentReminderAction,
+  reconcileFailedPaymentsAction,
 } from "@/server/actions/admin-payments";
 
 type Payment = {
@@ -72,7 +74,7 @@ function RefundDialog({
 }: {
   payment: Payment;
   onClose: () => void;
-  onRefunded: (paymentId: string) => void;
+  onRefunded: (paymentId: string, refundAmount: number) => void;
 }) {
   const [amount, setAmount] = useState(String(payment.amount));
   const [reason, setReason] = useState("");
@@ -89,14 +91,19 @@ function RefundDialog({
     const result = await processRefundAction(fd);
     setProcessing(false);
     if (result.success) {
-      onRefunded(payment.id);
+      onRefunded(payment.id, Number(amount));
       onClose();
     } else {
       setError(result.error || "Refund failed. Please try again.");
     }
   };
 
-  const isFullRefund = Number(amount) === payment.amount;
+  const parsedAmount = Number(amount);
+  const isFullRefund = parsedAmount === payment.amount;
+  const isValidAmount =
+    Number.isFinite(parsedAmount) &&
+    parsedAmount > 0 &&
+    parsedAmount <= payment.amount;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={onClose}>
@@ -123,17 +130,26 @@ function RefundDialog({
         </div>
 
         <div className="space-y-3">
-          <label className="space-y-1.5">
+          <label htmlFor="refund-amount" className="space-y-1.5">
             <span className="text-xs font-semibold text-muted-foreground">Refund Amount (₹)</span>
             <Input
+              id="refund-amount"
               type="number"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              min={0}
+              min={0.01}
               max={payment.amount}
-              step={1}
+              step="0.01"
+              aria-describedby="refund-amount-hint"
               className="h-10 text-sm"
             />
+            <span id="refund-amount-hint" className="block text-[11px] text-muted-foreground">
+              {isValidAmount && !isFullRefund
+                ? "Partial refund — course access is kept."
+                : isFullRefund
+                  ? "Full refund — course access will be revoked."
+                  : `Enter an amount up to ${formatCurrency(payment.amount, payment.currency)}.`}
+            </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -179,9 +195,9 @@ function RefundDialog({
             variant="destructive"
             size="sm"
             onClick={handleRefund}
-            disabled={processing || !amount || !isFullRefund}
+            disabled={processing || !isValidAmount}
           >
-            {processing ? "Processing..." : isFullRefund ? "Refund Full Amount" : "Enter the full amount"}
+            {processing ? "Processing..." : isFullRefund ? "Refund Full Amount" : "Refund Partial Amount"}
           </Button>
         </div>
       </div>
@@ -383,6 +399,9 @@ export function PaymentsManager({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [refundTarget, setRefundTarget] = useState<Payment | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileMessage, setReconcileMessage] = useState("");
+  const router = useRouter();
 
   const filteredPayments = useMemo(() => {
     let result = payments;
@@ -414,9 +433,13 @@ export function PaymentsManager({
     );
   };
 
-  const handleRefunded = (paymentId: string) => {
+  const handleRefunded = (paymentId: string, refundAmount: number) => {
     setLocalPayments((prev) =>
-      prev.map((p) => (p.id === paymentId ? { ...p, status: "refunded" } : p))
+      prev.map((p) =>
+        p.id === paymentId && refundAmount >= p.amount
+          ? { ...p, status: "refunded" }
+          : p
+      )
     );
   };
 
@@ -488,6 +511,11 @@ export function PaymentsManager({
                 ? `${displayPayments.length} of ${localPayments.length} match your search`
                 : `${displayPayments.length} records`}
             </p>
+            {reconcileMessage && (
+              <p className="text-xs font-semibold text-muted-foreground" role="status" aria-live="polite">
+                {reconcileMessage}
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {displayPayments.length !== localPayments.length && (
@@ -500,6 +528,28 @@ export function PaymentsManager({
               </button>
             )}
             <Badge variant="outline">{displayPayments.length} records</Badge>
+            <button
+              type="button"
+              disabled={reconciling}
+              onClick={async () => {
+                setReconciling(true);
+                setReconcileMessage("");
+                const result = await reconcileFailedPaymentsAction();
+                setReconciling(false);
+                if (result.success) {
+                  setReconcileMessage(
+                    `Reconciled ${result.data ?? 0} failed payment${result.data === 1 ? "" : "s"} with the provider.`
+                  );
+                  router.refresh();
+                } else {
+                  setReconcileMessage(result.error || "Reconciliation failed.");
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border/40 bg-surface px-3 py-2 text-xs font-semibold text-muted-foreground hover:text-foreground hover:border-border/60 transition-colors disabled:opacity-50"
+            >
+              <RotateCcw className="size-3.5" />
+              {reconciling ? "Reconciling…" : "Reconcile failed payments"}
+            </button>
           </div>
         </div>
 
