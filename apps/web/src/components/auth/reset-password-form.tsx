@@ -3,7 +3,7 @@
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import { confirmPasswordRecoveryAction } from "@/server/actions/verification";
-import { Button } from "@/components/ui/button";
+import { HeroButton } from "@/components/heroui/hero-ui";
 import { PasswordInput } from "@/components/ui/password-input";
 import { getPasswordStrength } from "@/lib/utils/password-strength";
 
@@ -83,17 +83,26 @@ export function ResetPasswordForm({
           </div>
           {password.length > 0 && (
             <div className="flex flex-col gap-1.5 px-1 animate-fade-in-up">
-              <div className="flex gap-1">
+              <div
+                className="flex gap-1"
+                role="progressbar"
+                aria-label="Password strength"
+                aria-valuemin={0}
+                aria-valuemax={5}
+                aria-valuenow={strength.score}
+                aria-valuetext={strength.label}
+              >
                 {[1, 2, 3, 4, 5].map((i) => (
                   <div
                     key={i}
+                    aria-hidden="true"
                     className={`h-1 flex-1 rounded-full transition-all duration-300 ${
                       i <= strength.score ? strength.color : "bg-border"
                     }`}
                   />
                 ))}
               </div>
-              <p className="text-xs font-semibold px-1">
+              <p aria-live="polite" className="text-xs font-semibold px-1">
                 {strength.label}
               </p>
             </div>
@@ -130,14 +139,15 @@ export function ResetPasswordForm({
           )}
         </div>
 
-        <Button
+        <HeroButton
           type="submit"
           size="lg"
-          disabled={loading}
+          isPending={loading}
+          isDisabled={loading}
           className="mt-2 w-full font-bold text-base shadow-[0_4px_16px_color-mix(in_oklab,var(--accent)_30%,transparent)]"
         >
           {loading ? "Resetting..." : "Reset Password"}
-        </Button>
+        </HeroButton>
       </form>
 
       <p className="mt-4 text-center text-sm font-medium text-foreground/60">

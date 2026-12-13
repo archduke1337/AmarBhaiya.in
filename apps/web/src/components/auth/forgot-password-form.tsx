@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { sendPasswordRecoveryAction } from "@/server/actions/verification";
 import { Button } from "@/components/ui/button";
+import { HeroButton } from "@/components/heroui/hero-ui";
 import { Input } from "@/components/ui/input";
 
 export function ForgotPasswordForm() {
@@ -95,14 +96,15 @@ export function ForgotPasswordForm() {
           />
         </div>
 
-        <Button
+        <HeroButton
           type="submit"
           size="lg"
-          disabled={loading}
+          isPending={loading}
+          isDisabled={loading}
           className="mt-2 w-full font-bold text-base shadow-[0_4px_16px_color-mix(in_oklab,var(--accent)_30%,transparent)]"
         >
           {loading ? "Sending link..." : "Send reset link"}
-        </Button>
+        </HeroButton>
       </form>
 
       <p className="mt-4 text-center text-sm font-medium text-foreground/60">

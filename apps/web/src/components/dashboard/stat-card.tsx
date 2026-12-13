@@ -1,5 +1,6 @@
 import { ReactNode } from "react";
 import { cn } from "@/lib/utils/cn";
+import { Card } from "@/components/heroui/hero-ui";
 
 interface StatGridProps {
   children: ReactNode;
@@ -45,7 +46,7 @@ export function StatCard({
   className,
 }: StatCardProps) {
   return (
-    <div className={cn("relative flex min-h-32 min-w-0 flex-col gap-3 overflow-hidden rounded-2xl border border-border/50 bg-surface p-5 shadow-[var(--surface-shadow)] transition-[box-shadow,border-color] duration-200 hover:border-border hover:shadow-[var(--overlay-shadow)]", className)}>
+    <Card className={cn("relative flex min-h-32 min-w-0 flex-col gap-3 overflow-hidden p-5 shadow-[var(--surface-shadow)] motion-safe:transition-[box-shadow,border-color] motion-safe:duration-200 hover:border-border hover:shadow-[var(--overlay-shadow)] focus-visible:ring-[3px] focus-visible:ring-accent/60", className)}>
       <div className="flex items-center justify-between">
         <p className="text-xs font-bold uppercase tracking-[0.12em] text-foreground/60">{label}</p>
         {Icon && (
@@ -78,6 +79,6 @@ export function StatCard({
           )}
         </div>
       )}
-    </div>
+    </Card>
   );
 }

@@ -6,7 +6,7 @@ import { requireAuth } from "@/server/appwrite/auth";
 import { getStudentEnrolledCourses } from "@/server/appwrite/dashboard-data";
 import { getUserCertificates, issueCertificateAction } from "@/server/actions/certificate";
 import { PageHeader, EmptyState } from "@/components/dashboard";
-import AnimatedProgressBar from "@/components/smoothui/animated-progress-bar";
+import { ProgressBar } from "@/components/heroui/hero-ui";
 
 export default async function StudentCoursesPage() {
   const user = await requireAuth();
@@ -171,13 +171,16 @@ function CourseCard({
         )}
 
         <div className="flex items-center gap-3">
-          <AnimatedProgressBar
-            value={course.progressPercent}
-            label={`${course.progressPercent}% complete`}
-            labelClassName="sr-only"
+          <ProgressBar
+            aria-label={`${course.progressPercent}% complete`}
+            value={Math.min(100, Math.max(0, course.progressPercent))}
+            color={isComplete ? "success" : "accent"}
             className="min-w-0 flex-1"
-            barClassName={isComplete ? "bg-success" : "bg-accent"}
-          />
+          >
+            <ProgressBar.Track>
+              <ProgressBar.Fill />
+            </ProgressBar.Track>
+          </ProgressBar>
           <span className="w-9 text-right text-[10px] font-black tabular-nums text-foreground/60">
             {course.progressPercent}%
           </span>
@@ -206,7 +209,16 @@ function CourseCard({
               View Certificate
             </Link>
           ) : (
-            <form action={issueCertificateAction} className="w-full">
+            <form
+              action={async (formData: FormData) => {
+                "use server";
+                // Result-aware action; form post cannot surface toast here.
+                // Failures are logged by the action and the button re-renders
+                // on revalidation (LMS-06).
+                await issueCertificateAction(formData);
+              }}
+              className="w-full"
+            >
               <input type="hidden" name="courseId" value={course.id} />
               <Button type="submit" variant="secondary" size="sm" className="font-bold border-success/40 text-success hover:bg-success hover:text-success-foreground hover:border-success w-full justify-center">
                 <Award className="size-3.5 mr-1" />

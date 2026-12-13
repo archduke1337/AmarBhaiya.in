@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
+import { HeroButton } from "@/components/heroui/hero-ui";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 
@@ -101,15 +101,15 @@ export function LoginForm({ redirectPath }: { redirectPath: string }) {
           />
         </div>
 
-        <Button
+        <HeroButton
           type="submit"
           size="lg"
-          disabled={loading}
-          aria-busy={loading}
+          isPending={loading}
+          isDisabled={loading}
           className="mt-2 w-full font-bold text-base shadow-[0_4px_16px_color-mix(in_oklab,var(--accent)_30%,transparent)]"
         >
           {loading ? "Signing in..." : "Sign in"}
-        </Button>
+        </HeroButton>
       </form>
 
       <p className="mt-4 text-center text-sm font-medium text-foreground/60">
