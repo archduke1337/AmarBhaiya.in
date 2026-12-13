@@ -30,6 +30,12 @@ Global base style enforces 44×44px on interactive controls; shared `Button` siz
 
 `/instructor/coupons` was reachable only via a deep link and is now in the same sidebar; `/instructor/resource-library` was a 440-line duplicate of `/instructor/resources` with zero inbound links and was deleted. Rationale: one source of truth per flow, no orphaned routes.
 
+### 2026-12-14 — HeroUI v3 adopted on ui-craft tokens (incremental, no redesign)
+
+**Status**: accepted
+
+HeroUI v3 (`@heroui/react` + `@heroui/styles`) is integrated incrementally: styles imported right after `tailwindcss` in `globals.css`, and the project token block defined later in the same `@layer base` wins — so HeroUI components render in the saffron accent (`--accent`), cream/OLED surfaces, and `--radius: 0.875rem` system in both modes without a theme rewrite. Adoption started at bounded surfaces behind adapters (`components/heroui/hero-ui.tsx`): dashboard `StatCard` (HeroUI `Card`), student course progress (HeroUI `ProgressBar`, real progressbar semantics), and auth submit buttons (`HeroButton`, `min-h-11` enforced). Existing shadcn/Radix primitives and marketing patterns (`RetroPanel`, `card-bezel`, editorial headings) stay untouched — no big-bang migration. Constraint: new HeroUI usage goes through the adapter so 44px targets and token discipline stay centralized; ui-craft MCP checks (`route_task` → tokens first, `score_ui` before shipping a surface) gate new surfaces.
+
 ### 2026-08-27 — Auth never reveals whether an account exists
 
 **Status**: accepted
