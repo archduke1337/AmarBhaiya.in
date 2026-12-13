@@ -5,7 +5,7 @@ import { createForumThreadFormAction } from "@/server/actions/form-wrappers";
 import { requireAuth } from "@/server/appwrite/auth";
 import {
   getCommunityCategoriesData,
-  getCommunityThreadsData,
+  getCommunityThreadsDataPage,
 } from "@/server/appwrite/dashboard-data";
 import { PageHeader, EmptyState } from "@/components/dashboard";
 import { Badge } from "@/components/ui/badge";
@@ -14,12 +14,31 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
-export default async function CommunityPage() {
+type SearchParams = Promise<{ page?: string; category?: string }>;
+
+export default async function CommunityPage({
+  searchParams,
+}: {
+  searchParams: SearchParams;
+}) {
   await requireAuth();
-  const [threads, categories] = await Promise.all([
-    getCommunityThreadsData(),
+  const params = await searchParams;
+  const pageParam = Number.parseInt(typeof params.page === "string" ? params.page : "", 10);
+  const page = Number.isFinite(pageParam) && pageParam > 0 ? pageParam : 1;
+  const categoryId = typeof params.category === "string" ? params.category : "";
+
+  const [{ threads, total, totalPages }, categories] = await Promise.all([
+    getCommunityThreadsDataPage({ page, perPage: 20, categoryId: categoryId || undefined }),
     getCommunityCategoriesData(),
   ]);
+
+  const buildHref = (targetPage: number, targetCategory: string) => {
+    const query = new URLSearchParams();
+    if (targetCategory) query.set("category", targetCategory);
+    if (targetPage > 1) query.set("page", String(targetPage));
+    const qs = query.toString();
+    return qs ? `/app/community?${qs}` : "/app/community";
+  };
 
   return (
     <div className="flex flex-col gap-8">
@@ -97,10 +116,29 @@ export default async function CommunityPage() {
         )}
       </div>
 
+      {/* Category filter */}
+      <div className="flex flex-wrap gap-2">
+        <Link
+          href={buildHref(1, "")}
+          className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${!categoryId ? "border-accent bg-accent/10 text-accent" : "border-border/60 text-muted-foreground hover:text-foreground"}`}
+        >
+          All categories
+        </Link>
+        {categories.map((category) => (
+          <Link
+            key={category.id}
+            href={buildHref(1, category.id)}
+            className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${categoryId === category.id ? "border-accent bg-accent/10 text-accent" : "border-border/60 text-muted-foreground hover:text-foreground"}`}
+          >
+            {category.name}
+          </Link>
+        ))}
+      </div>
+
       {/* Thread list */}
       <section className="flex flex-col gap-3">
         <h2 className="font-heading text-lg font-normal tracking-[-0.02em] text-muted-foreground">
-          Discussions ({threads.length})
+          Discussions ({total})
         </h2>
 
         {threads.length === 0 ? (
@@ -143,6 +181,38 @@ export default async function CommunityPage() {
               </div>
             </div>
           ))
+        )}
+
+        {totalPages > 1 && (
+          <nav className="flex items-center justify-between gap-4 pt-2" aria-label="Discussions pages">
+            {page > 1 ? (
+              <Link
+                href={buildHref(page - 1, categoryId)}
+                className="inline-flex items-center rounded-lg border border-border/60 px-3 py-1.5 text-sm font-semibold text-muted-foreground hover:text-foreground"
+              >
+                ← Previous
+              </Link>
+            ) : (
+              <span className="inline-flex items-center rounded-lg border border-border/40 px-3 py-1.5 text-sm font-semibold text-muted-foreground/50">
+                ← Previous
+              </span>
+            )}
+            <span className="text-sm font-medium text-muted-foreground">
+              Page {Math.min(page, totalPages)} of {totalPages}
+            </span>
+            {page < totalPages ? (
+              <Link
+                href={buildHref(page + 1, categoryId)}
+                className="inline-flex items-center rounded-lg border border-border/60 px-3 py-1.5 text-sm font-semibold text-muted-foreground hover:text-foreground"
+              >
+                Next →
+              </Link>
+            ) : (
+              <span className="inline-flex items-center rounded-lg border border-border/40 px-3 py-1.5 text-sm font-semibold text-muted-foreground/50">
+                Next →
+              </span>
+            )}
+          </nav>
         )}
       </section>
     </div>

@@ -6,6 +6,10 @@ import { requireAuth } from "@/server/appwrite/auth";
 import {
   createForumReplyFormAction,
   deleteForumReplyFormAction,
+  deleteForumThreadFormAction,
+  deleteOwnForumReplyFormAction,
+  editForumReplyFormAction,
+  editForumThreadFormAction,
 } from "@/server/actions/form-wrappers";
 import {
   getForumThreadDetail,
@@ -16,6 +20,7 @@ import { formatRelativeTime } from "@/lib/utils/format";
 import { EmptyState } from "@/components/dashboard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -96,6 +101,52 @@ export default async function ThreadDetailPage({ params }: PageProps) {
         </p>
       </div>
 
+      {/* Thread management (owner / moderator) */}
+      {(thread.authorId === user.$id || isMod) && (
+        <div className="flex flex-col gap-3">
+          <details className="rounded-2xl border border-border/40 bg-surface p-5">
+            <summary className="cursor-pointer text-sm font-semibold text-muted-foreground hover:text-foreground">
+              Edit thread
+            </summary>
+            <form action={editForumThreadFormAction} className="mt-4 flex flex-col gap-4">
+              <input type="hidden" name="threadId" value={thread.id} />
+              <div className="space-y-2">
+                <Label htmlFor="edit-thread-title">Title</Label>
+                <Input
+                  id="edit-thread-title"
+                  name="title"
+                  required
+                  minLength={6}
+                  defaultValue={thread.title}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit-thread-body">Body</Label>
+                <Textarea
+                  id="edit-thread-body"
+                  name="body"
+                  required
+                  minLength={12}
+                  rows={5}
+                  defaultValue={thread.body}
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button type="submit" variant="secondary" size="sm">
+                  Save changes
+                </Button>
+              </div>
+            </form>
+          </details>
+          <form action={deleteForumThreadFormAction}>
+            <input type="hidden" name="threadId" value={thread.id} />
+            <Button type="submit" variant="destructive" size="xs">
+              Delete thread
+            </Button>
+          </form>
+        </div>
+      )}
+
       {/* Replies section */}
       <section className="flex flex-col gap-4">
         <h2 className="font-heading text-lg font-normal tracking-[-0.02em] text-muted-foreground">
@@ -142,7 +193,42 @@ export default async function ThreadDetailPage({ params }: PageProps) {
                     <p className="whitespace-pre-wrap text-sm font-medium leading-7 text-foreground/85">
                       {reply.body}
                     </p>
-                    {isMod && (
+                    {reply.userId === user.$id && (
+                      <div className="mt-2 flex flex-col gap-2">
+                        <details>
+                          <summary className="cursor-pointer text-xs font-semibold text-muted-foreground hover:text-foreground w-fit">
+                            Edit reply
+                          </summary>
+                          <form
+                            action={editForumReplyFormAction}
+                            className="mt-2 flex flex-col gap-2"
+                          >
+                            <input type="hidden" name="replyId" value={reply.id} />
+                            <Textarea
+                              name="body"
+                              required
+                              minLength={3}
+                              rows={3}
+                              defaultValue={reply.body}
+                              aria-label="Edit your reply"
+                            />
+                            <div>
+                              <Button type="submit" variant="secondary" size="xs">
+                                Save reply
+                              </Button>
+                            </div>
+                          </form>
+                        </details>
+                        <form action={deleteOwnForumReplyFormAction}>
+                          <input type="hidden" name="replyId" value={reply.id} />
+                          <input type="hidden" name="threadId" value={thread.id} />
+                          <Button type="submit" variant="destructive" size="xs">
+                            Delete reply
+                          </Button>
+                        </form>
+                      </div>
+                    )}
+                    {isMod && reply.userId !== user.$id && (
                       <form action={deleteForumReplyFormAction} className="mt-2">
                         <input type="hidden" name="replyId" value={reply.id} />
                         <input type="hidden" name="threadId" value={thread.id} />

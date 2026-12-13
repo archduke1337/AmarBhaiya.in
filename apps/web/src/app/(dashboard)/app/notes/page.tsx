@@ -1,10 +1,13 @@
 import Link from "next/link";
 import { Lock } from "lucide-react";
 
+import { NoteBuyButton } from "@/components/notes/note-buy-button";
 import { NoteDownloadButton } from "@/components/notes/note-download-button";
 
 import { getPublicNotesPageData, formatResourceType } from "@/server/appwrite/marketing-content";
 import { requireAuth } from "@/server/appwrite/auth";
+import { createAdminClient } from "@/server/appwrite/server";
+import { getCompletedResourcePurchaseIds } from "@/server/payments/resource-payment";
 
 export const dynamic = "force-dynamic";
 
@@ -20,14 +23,28 @@ export default async function StudentNotesPage({
 }: {
   searchParams: SearchParams;
 }) {
-  await requireAuth();
+  const user = await requireAuth();
   const params = await searchParams;
   const classFilter = typeof params.class === "string" ? params.class : "";
   const subjectFilter = typeof params.subject === "string" ? params.subject : "";
   const typeFilter = typeof params.type === "string" ? params.type : "";
   const selectedNoteId = typeof params.note === "string" ? params.note : "";
 
-  const { notes } = await getPublicNotesPageData();
+  const { notes: fetchedNotes } = await getPublicNotesPageData();
+
+  // LMS-11: paid notes are listed with price + Buy; purchased ones unlock
+  // the download (entitlement = completed resource_purchases row). The
+  // lookup is best-effort so a not-yet-provisioned table degrades to
+  // "not purchased" instead of breaking the page.
+  const notes = fetchedNotes;
+  const purchasedResourceIds = await (async () => {
+    try {
+      const { tablesDB } = await createAdminClient();
+      return await getCompletedResourcePurchaseIds(tablesDB, user.$id);
+    } catch {
+      return new Set<string>();
+    }
+  })();
 
   const availableResourceTypes = Array.from(
     new Set(notes.map((note) => note.resourceType).filter(Boolean))
@@ -157,6 +174,13 @@ export default async function StudentNotesPage({
                         <span className="text-[10px] font-black uppercase tracking-[0.08em] px-1.5 py-0.5 rounded bg-accent/10 text-accent">{formatResourceType(note.resourceType)}</span>
                         {note.classTag && <span className="text-[10px] font-black uppercase tracking-[0.08em] px-1.5 py-0.5 rounded bg-surface-hover text-foreground/60">{note.classTag}</span>}
                         {note.subjectTag && <span className="text-[10px] font-black uppercase tracking-[0.08em] px-1.5 py-0.5 rounded bg-surface-hover text-foreground/60">{note.subjectTag}</span>}
+                        {note.accessModel === "paid" && (
+                          <span className="text-[10px] font-black uppercase tracking-[0.08em] px-1.5 py-0.5 rounded bg-accent/10 text-accent">
+                            {purchasedResourceIds.has(note.id)
+                              ? "Purchased"
+                              : `₹${note.priceInr.toLocaleString("en-IN")}`}
+                          </span>
+                        )}
                       </div>
                     <h2 className="text-lg font-black tracking-[-0.02em] group-hover:text-accent transition-colors">{note.title}</h2>
                     <p className="text-xs font-medium text-foreground/60">{note.description || "Clean study material ready for revision."}</p>
@@ -181,16 +205,24 @@ export default async function StudentNotesPage({
                   <p className="text-sm font-medium text-foreground/60">{selectedNote.description || "Yeh note live library se selected hai."}</p>
                 </div>
 
-                {selectedNote.accessModel === "paid" ? (
+                {selectedNote.accessModel === "paid" && !purchasedResourceIds.has(selectedNote.id) ? (
                   <div className="bg-surface-hover border border-dashed border-border/60 rounded-xl p-6 text-center flex flex-col items-center gap-3">
                     <Lock className="size-5 text-accent" aria-hidden="true" />
-                    <p className="text-sm font-bold">Premium note</p>
-                    <p className="text-sm font-medium text-foreground/60">
-                      Yeh note paid hai (₹{selectedNote.priceInr.toLocaleString("en-IN")}) aur abhi
-                      direct download ke liye available nahi hai.
+                    <p className="text-sm font-bold">
+                      Premium note — ₹{selectedNote.priceInr.toLocaleString("en-IN")}
                     </p>
+                    <p className="text-sm font-medium text-foreground/60">
+                      Ek baar buy karo, phir download unlocked ho jayega.
+                    </p>
+                    <NoteBuyButton
+                      resourceId={selectedNote.id}
+                      title={selectedNote.title}
+                      priceInr={selectedNote.priceInr}
+                      userName={user.name}
+                      userEmail={user.email}
+                    />
                   </div>
-                ) : selectedNote.downloadUrl ? (
+                ) : selectedNote.accessModel === "paid" || selectedNote.downloadUrl ? (
                   <div className="bg-surface-hover border border-dashed border-border/60 rounded-xl p-6 text-center flex flex-col items-center gap-4">
                     <p className="text-sm font-medium text-foreground/60">
                       Browser preview available nahi hai. File download karo aur apne device mein open karo.

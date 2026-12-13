@@ -10,6 +10,7 @@ import { APPWRITE_CONFIG } from "@/server/appwrite/config";
 import { createAdminClient } from "@/server/appwrite/server";
 import { getCourseDetailPaths } from "@/lib/utils/cache-paths";
 import { sanitizeHtml } from "@/lib/utils/sanitize";
+import { checkRateLimit } from "@/server/rate-limiter";
 import { revalidateEach } from "@/lib/utils/revalidate";
 import { actionSuccess, actionError, type ActionResult } from "@/lib/errors/action-result";
 import type { AnyRow } from "@/types/rows";
@@ -25,6 +26,15 @@ export type DiscussionComment = {
 
 export type LessonComment = DiscussionComment;
 export type CourseComment = DiscussionComment;
+
+// LMS-10: server-side comment bounds (20 creations/min/user).
+const MAX_COMMENT_LENGTH = 1000;
+const COMMENT_RATE_LIMIT = 20;
+
+async function checkCommentRateLimit(userId: string): Promise<boolean> {
+  const rateLimit = await checkRateLimit(`comment-create:${userId}`, COMMENT_RATE_LIMIT);
+  return rateLimit.allowed;
+}
 
 function mapCommentRow(row: AnyRow): DiscussionComment {
   return {
@@ -114,6 +124,10 @@ export async function postLessonCommentAction(
   let text = String(formData.get("text") ?? "").trim();
 
   if (!lessonId || !courseId || !text) return actionError("Missing required fields.");
+  if (text.length > MAX_COMMENT_LENGTH)
+    return actionError(`Comment must be at most ${MAX_COMMENT_LENGTH} characters.`);
+  if (!(await checkCommentRateLimit(user.$id)))
+    return actionError("You are posting too quickly. Please wait a moment.");
   if (!(await userHasCourseAccess({ courseId, userId: user.$id, lessonId })))
     return actionError("You do not have access to this course.");
 
@@ -163,6 +177,10 @@ export async function postCourseCommentAction(
   let text = String(formData.get("text") ?? "").trim();
 
   if (!courseId || !text) return actionError("Missing required fields.");
+  if (text.length > MAX_COMMENT_LENGTH)
+    return actionError(`Comment must be at most ${MAX_COMMENT_LENGTH} characters.`);
+  if (!(await checkCommentRateLimit(user.$id)))
+    return actionError("You are posting too quickly. Please wait a moment.");
   if (!(await userHasCourseAccess({ courseId, userId: user.$id })))
     return actionError("You do not have access to this course.");
 

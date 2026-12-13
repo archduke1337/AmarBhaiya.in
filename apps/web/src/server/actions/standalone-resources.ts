@@ -63,6 +63,11 @@ export async function createStandaloneResourceAction(
   if (!parsed.success) {
     return actionError("Invalid resource data.");
   }
+  // LMS-11: paid standalone resources now have a purchase/entitlement
+  // flow (server/payments/resource-payment.ts). Paid requires a price.
+  if (parsed.data.accessModel === "paid" && !(parsed.data.price > 0)) {
+    return actionError("Paid resources must have a price greater than 0.");
+  }
   try {
     const { tablesDB } = await createAdminClient();
 
@@ -129,12 +134,14 @@ export async function updateStandaloneResourceAction(
   }
 
   const accessModel = String(formData.get("accessModel") ?? "");
+  // LMS-11: paid standalone resources have a purchase/entitlement flow
+  // (server/payments/resource-payment.ts); paid requires price > 0.
   if (["free", "paid"].includes(accessModel)) {
     data.accessModel = accessModel;
     if (accessModel === "paid") {
       const price = parseFiniteNumber(formData.get("price"));
-      if (price === null || price < 0) {
-        return actionError("Invalid price.");
+      if (price === null || price <= 0) {
+        return actionError("Paid resources must have a price greater than 0.");
       }
       data.price = price;
     } else {
@@ -171,7 +178,7 @@ export async function updateStandaloneResourceAction(
 export async function incrementResourceDownloadAction(
   formData: FormData
 ): Promise<ActionResult> {
-  await requireAuth();
+  const { user } = await requireAuth();
 
   const resourceId = String(formData.get("resourceId") ?? "");
   if (!resourceId) {
@@ -186,8 +193,27 @@ export async function incrementResourceDownloadAction(
       rowId: resourceId,
     });
 
-    if (resource.isPublished === false || String(resource.accessModel ?? "free") === "paid") {
+    if (resource.isPublished === false) {
       return actionError("You do not have access to this resource.");
+    }
+
+    if (String(resource.accessModel ?? "free") === "paid") {
+      // LMS-11: paid downloads require a completed resource purchase.
+      const purchases = await tablesDB
+        .listRows({
+          databaseId: APPWRITE_CONFIG.databaseId,
+          tableId: APPWRITE_CONFIG.tables.resourcePurchases,
+          queries: [
+            Query.equal("userId", [user.$id]),
+            Query.equal("resourceId", [resourceId]),
+            Query.equal("status", ["completed"]),
+            Query.limit(1),
+          ],
+        })
+        .catch(() => null);
+      if (!purchases || purchases.total === 0) {
+        return actionError("You do not have access to this resource.");
+      }
     }
 
     const current = resource;

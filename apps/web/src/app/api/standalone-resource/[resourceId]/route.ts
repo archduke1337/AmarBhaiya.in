@@ -1,3 +1,4 @@
+import { Query } from "node-appwrite";
 import { NextResponse } from "next/server";
 
 import { getApiUser } from "@/server/appwrite/api-auth";
@@ -37,10 +38,24 @@ export async function GET(
     return NextResponse.json({ error: "Resource file not found" }, { status: 404 });
   }
 
-  // Paid resources have no purchase/entitlement flow yet — refuse direct
-  // downloads so the file URLs never leak for revenue-protected content.
+  // LMS-11: paid resources require a completed resource_purchases row
+  // for this user; otherwise refuse so file URLs never leak.
   if (String(resource.accessModel ?? "free") === "paid") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const purchases = await tablesDB
+      .listRows({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId: APPWRITE_CONFIG.tables.resourcePurchases,
+        queries: [
+          Query.equal("userId", [user.$id]),
+          Query.equal("resourceId", [resourceId]),
+          Query.equal("status", ["completed"]),
+          Query.limit(1),
+        ],
+      })
+      .catch(() => null);
+    if (!purchases || purchases.total === 0) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
   }
 
   const shouldDownload = new URL(request.url).searchParams.get("download") === "1";
