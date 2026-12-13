@@ -12,6 +12,10 @@
       "heroui-react": {
         "type": "local",
         "command": ["npx", "-y", "@heroui/react-mcp@latest"]
+      },
+      "appwrite": {
+        "type": "remote",
+        "url": "https://mcp.appwrite.io/"
       }
     }
   }

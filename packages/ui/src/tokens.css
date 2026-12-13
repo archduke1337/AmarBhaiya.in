@@ -1,0 +1,160 @@
+/* ============================================================
+   @amarbhaiya/ui design tokens — single source of truth.
+   Import AFTER: @import "tailwindcss"; @import "@heroui/styles";
+   in each app's globals.css. These @layer base values override
+   HeroUI defaults because they come later in the cascade
+   (same strategy proven in apps/web globals.css).
+   Values copied verbatim from the Amarnath theme.
+   ============================================================ */
+@layer base {
+  [data-theme="amarbhaiya"],
+  :root {
+    color-scheme: light;
+
+    /* Primitives */
+    --white:   oklch(100% 0 0);
+    --black:   oklch(0% 0 0);
+    --snow:    oklch(0.9911 0 0);
+    --eclipse: oklch(0.1103 0.0059 285.89);
+
+    /* Layout */
+    --spacing:             0.25rem;
+    --border-width:        1px;
+    --field-border-width:  1px;
+    --disabled-opacity:    0.45;
+    --ring-offset-width:   3px;
+    --cursor-interactive:  pointer;
+    --cursor-disabled:     not-allowed;
+
+    /* Radius — rounded-xl feel, Apple-scale */
+    --radius:       0.875rem;
+    --field-radius: calc(var(--radius) * 1.2);
+
+    /* Background — warm cream-white */
+    --background: oklch(0.978 0.012 88);
+    --foreground: var(--eclipse);
+
+    /* Surface & Overlay */
+    --surface:            oklch(1 0 0);
+    --surface-foreground: var(--eclipse);
+    --overlay:            oklch(1 0 0);
+    --overlay-foreground: var(--eclipse);
+
+    /* Muted — darkened so text-muted-foreground meets WCAG AA (4.5:1) on the warm cream background */
+    --muted:     oklch(0.45 0.012 88);
+    --scrollbar: oklch(0.88 0.006 88);
+
+    /* Default chip/tag */
+    --default:            oklch(0.945 0.008 88);
+    --default-foreground: var(--eclipse);
+
+    /* ── Brand Accent — vibrant saffron/amber ── */
+    --accent:            oklch(0.72 0.17 55);
+    --accent-foreground: var(--eclipse);
+    --primary-hover:     color-mix(in oklab, var(--accent) 88%, var(--eclipse) 12%);
+
+    /* Form fields */
+    --field-background:   var(--white);
+    --field-foreground:   oklch(0.18 0.006 285.89);
+    --field-placeholder:  var(--muted);
+    --field-border:       oklch(0.88 0.005 88);
+
+    /* Semantic status */
+    --success:            oklch(0.72 0.17 148);
+    --success-foreground: var(--eclipse);
+    --warning:            oklch(0.79 0.16 72);
+    --warning-foreground: var(--eclipse);
+    --danger:             oklch(0.63 0.21 25);
+    --danger-foreground:  var(--snow);
+
+    /* Misc */
+    --border:     oklch(0.87 0.007 88 / 80%);
+    --separator:  oklch(0.91 0.005 88);
+    --focus:      var(--accent);
+    --link:       var(--accent);
+
+    /* Popover (toasts, dropdowns) */
+    --popover:            var(--surface);
+    --popover-foreground: var(--surface-foreground);
+
+    /* Extended surfaces */
+    --surface-card:       var(--surface);
+    --surface-accent:     color-mix(in oklab, var(--accent) 10%, var(--surface) 90%);
+    --surface-secondary:  var(--default);
+    --surface-muted:      color-mix(in oklab, var(--surface) 88%, var(--muted) 12%);
+    --surface-primary:    var(--accent);
+    --surface-ink:        color-mix(in oklab, var(--foreground) 6%, var(--surface));
+    --surface-hover:      color-mix(in oklab, var(--surface) 88%, var(--accent) 12%);
+    --shadow-retro:       var(--surface-shadow);
+    --shadow-retro-sm:    0 1px 2px oklch(0 0 0 / 0.05);
+
+    /* Shadows — soft ambient, iOS-style */
+    --surface-shadow:
+      0 1px 3px 0 oklch(0 0 0 / 0.06),
+      0 1px 2px -1px oklch(0 0 0 / 0.06);
+    --overlay-shadow:
+      0 10px 38px -10px oklch(0 0 0 / 0.15),
+      0 4px 12px -6px oklch(0 0 0 / 0.1);
+    --field-shadow:
+      0 1px 3px 0 oklch(0 0 0 / 0.06);
+  }
+
+  /* ── Dark theme ─────────────────────────────────────────── */
+  [data-theme="amarbhaiya-dark"],
+  .dark {
+    color-scheme: dark;
+
+    --background: oklch(0.110 0.012 262);
+    --foreground: oklch(0.960 0.005 88);
+
+    --surface:            oklch(0.155 0.010 262);
+    --surface-foreground: oklch(0.960 0.005 88);
+    --overlay:            oklch(0.180 0.010 262);
+    --overlay-foreground: oklch(0.960 0.005 88);
+
+    --muted:     oklch(0.60 0.010 262);
+    --scrollbar: oklch(0.35 0.010 262);
+
+    --default:            oklch(0.220 0.008 262);
+    --default-foreground: oklch(0.960 0.005 88);
+
+    /* Accent glows warmer in dark */
+    --accent:            oklch(0.78 0.17 55);
+    --accent-foreground: oklch(0.10 0.005 85);
+    --primary-hover:     color-mix(in oklab, var(--accent) 90%, var(--white) 10%);
+
+    --field-background:  oklch(0.190 0.010 262);
+    --field-foreground:  oklch(0.940 0.005 88);
+    --field-placeholder: oklch(0.55 0.010 262);
+    --field-border:      oklch(0.25 0.010 262);
+
+    --success:            oklch(0.72 0.17 148);
+    --success-foreground: oklch(0.10 0 0);
+    --warning:            oklch(0.82 0.14 76);
+    --warning-foreground: oklch(0.10 0 0);
+    --danger:             oklch(0.60 0.195 25);
+    --danger-foreground:  var(--snow);
+
+    --border:    oklch(0.25 0.008 262 / 70%);
+    --separator: oklch(0.22 0.008 262);
+
+    --popover:            var(--surface);
+    --popover-foreground: var(--surface-foreground);
+
+    --surface-card:       oklch(0.18 0.01 262);
+    --surface-accent:     color-mix(in oklab, var(--accent) 14%, var(--surface) 86%);
+    --surface-secondary:  var(--default);
+    --surface-muted:      oklch(0.20 0.008 262);
+    --surface-primary:    var(--accent);
+    --surface-ink:        oklch(0.22 0.008 262);
+    --surface-hover:      color-mix(in oklab, var(--surface) 90%, var(--accent) 10%);
+    --shadow-retro:       var(--surface-shadow);
+    --shadow-retro-sm:    0 2px 6px oklch(0 0 0 / 0.35);
+
+    --surface-shadow: 0 2px 8px oklch(0 0 0 / 0.35), 0 8px 24px oklch(0 0 0 / 0.25);
+    --overlay-shadow:
+      0 10px 38px oklch(0 0 0 / 0.40),
+      0 4px 12px oklch(0 0 0 / 0.30);
+    --field-shadow: 0 1px 3px oklch(0 0 0 / 0.25);
+  }
+}
