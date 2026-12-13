@@ -89,7 +89,17 @@ async function validateAppwriteSessionSecret(sessionSecret: string): Promise<boo
       signal: controller.signal,
     });
 
-    const valid = response.ok;
+    // Suspended accounts (status === false, AUTH-01) are invalid even
+    // though Appwrite still returns 200 for the session.
+    let valid = response.ok;
+    if (response.ok) {
+      const body = (await response.json().catch(() => null)) as {
+        status?: unknown;
+      } | null;
+      if (body?.status === false) {
+        valid = false;
+      }
+    }
     pruneSessionCache();
     sessionValidationCache.set(cacheKey, {
       valid,
@@ -123,6 +133,52 @@ const CSRF_BYPASS_PREFIXES = ["/api/payments/razorpay/webhook"];
 export default async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const hostname = request.headers.get("host") ?? "";
+
+  // ── CSP nonce (document requests only) ───────────────────────────────────
+  // A fresh nonce is minted per request for document (page) responses only.
+  // It is forwarded as the `x-nonce` request header — Next reads that header
+  // and stamps the nonce on the inline scripts it emits — and the response
+  // carries a Content-Security-Policy whose script-src uses the nonce with
+  // 'strict-dynamic' instead of the static 'unsafe-inline' (kept only on
+  // style-src). Proxy-set response headers override next.config.ts headers
+  // for the same key, so this policy wins on pages; the config value remains
+  // as the fallback for non-document responses. Directives otherwise mirror
+  // next.config.ts exactly — keep the two in sync when either changes.
+  // API/webhook and _next requests are not documents: they get no nonce and
+  // no document CSP (the Razorpay webhook under /api must stay untouched).
+  const isDocumentRequest =
+    !pathname.startsWith("/api") && !pathname.startsWith("/_next");
+  const nonce = isDocumentRequest ? crypto.randomUUID() : null;
+  const requestHeaders = new Headers(request.headers);
+  if (nonce) requestHeaders.set("x-nonce", nonce);
+  const contentSecurityPolicy = nonce
+    ? [
+        "default-src 'self'",
+        `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://vercel.live https://va.vercel-scripts.com https://checkout.razorpay.com`,
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "img-src 'self' data: blob: https://*.appwrite.io https://cloud.appwrite.io https://*.vercel.app https://vercel.com",
+        "font-src 'self' https://fonts.gstatic.com",
+        "connect-src 'self' https://*.appwrite.io https://cloud.appwrite.io https://vitals.vercel-insights.com https://va.vercel-scripts.com https://chat.stream.io https://*.stream.io wss://*.stream.io https://api.razorpay.com https://api.emailjs.com",
+        "frame-src 'self' https://checkout.razorpay.com https://js.stripe.com https://www.youtube.com https://player.vimeo.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join("; ")
+    : null;
+  const withCsp = (response: NextResponse): NextResponse => {
+    if (contentSecurityPolicy) {
+      response.headers.set("Content-Security-Policy", contentSecurityPolicy);
+    }
+    return response;
+  };
+  // next()/rewrite() must forward the modified request headers (incl. the
+  // nonce) so Next renders this request's scripts with it; for non-document
+  // requests the cloned headers are unchanged and withCsp is a no-op.
+  const nextWithNonce = (): NextResponse =>
+    withCsp(NextResponse.next({ request: { headers: requestHeaders } }));
+  const rewriteWithNonce = (url: URL): NextResponse =>
+    withCsp(NextResponse.rewrite(url, { request: { headers: requestHeaders } }));
 
   // ── CSRF origin validation for state-changing requests ─────────────────
   const isServerToServerEndpoint = CSRF_BYPASS_PREFIXES.some((p) =>
@@ -182,7 +238,7 @@ export default async function proxy(request: NextRequest) {
       pathname.startsWith("/api") ||
       pathname.includes(".")
     ) {
-      return NextResponse.next();
+      return nextWithNonce();
     }
 
     // Auth routes on subdomains: allow /login etc. without prefix, but redirect logged-in users
@@ -198,27 +254,27 @@ export default async function proxy(request: NextRequest) {
             !redirectTarget.startsWith("//") &&
             !redirectTarget.includes("\\")
           ) {
-            return NextResponse.redirect(new URL(redirectTarget, request.url));
+            return withCsp(NextResponse.redirect(new URL(redirectTarget, request.url)));
           }
           const fallback = subdomainPrefix === "/app" ? "/app/dashboard" : subdomainPrefix;
-          return NextResponse.redirect(new URL(fallback, request.url));
+          return withCsp(NextResponse.redirect(new URL(fallback, request.url)));
         }
       }
-      return NextResponse.next();
+      return nextWithNonce();
     }
 
     // Require auth for protected subdomains (app/admin/etc. are all protected)
     if (!hasSessionSecret) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("redirect", `${pathname}${search}`);
-      return NextResponse.redirect(loginUrl);
+      return withCsp(NextResponse.redirect(loginUrl));
     }
     {
       const isValidSession = await validateAppwriteSessionSecret(sessionSecret);
       if (!isValidSession) {
         const loginUrl = new URL("/login", request.url);
         loginUrl.searchParams.set("redirect", `${pathname}${search}`);
-        const response = NextResponse.redirect(loginUrl);
+        const response = withCsp(NextResponse.redirect(loginUrl));
         response.cookies.delete(sessionCookieName);
         return response;
       }
@@ -229,17 +285,17 @@ export default async function proxy(request: NextRequest) {
     if (pathname === "/") {
       const rewriteUrl = request.nextUrl.clone();
       rewriteUrl.pathname = subdomainPrefix === "/app" ? "/app/dashboard" : subdomainPrefix;
-      return NextResponse.rewrite(rewriteUrl);
+      return rewriteWithNonce(rewriteUrl);
     }
 
     // If path already starts with the prefix, don't double-prefix
     if (pathname.startsWith(subdomainPrefix + "/") || pathname === subdomainPrefix) {
-      return NextResponse.next();
+      return nextWithNonce();
     }
 
     const rewriteUrl = request.nextUrl.clone();
     rewriteUrl.pathname = `${subdomainPrefix}${pathname}`;
-    return NextResponse.rewrite(rewriteUrl);
+    return rewriteWithNonce(rewriteUrl);
   }
 
   // ── Community subdomain → rewrite to /app/community ─────────────────
@@ -250,7 +306,7 @@ export default async function proxy(request: NextRequest) {
       pathname.startsWith("/api") ||
       pathname.includes(".")
     ) {
-      return NextResponse.next();
+      return nextWithNonce();
     }
 
     const isCommunityAuthRoute = AUTH_ROUTES.some((r) => pathname === r);
@@ -258,7 +314,7 @@ export default async function proxy(request: NextRequest) {
       if (hasSessionSecret) {
         const isValidSession = await validateAppwriteSessionSecret(sessionSecret);
         if (!isValidSession) {
-          return NextResponse.next();
+          return nextWithNonce();
         }
 
         const redirectTarget = request.nextUrl.searchParams.get("redirect");
@@ -268,27 +324,27 @@ export default async function proxy(request: NextRequest) {
           !redirectTarget.startsWith("//") &&
           !redirectTarget.includes("\\")
         ) {
-          return NextResponse.redirect(new URL(redirectTarget, request.url));
+          return withCsp(NextResponse.redirect(new URL(redirectTarget, request.url)));
         }
 
-        return NextResponse.redirect(new URL("/", request.url));
+        return withCsp(NextResponse.redirect(new URL("/", request.url)));
       }
 
-      return NextResponse.next();
+      return nextWithNonce();
     }
 
     // Check auth — community requires login (validate session, not just cookie presence)
     if (!hasSessionSecret) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("redirect", `${pathname}${search}`);
-      return NextResponse.redirect(loginUrl);
+      return withCsp(NextResponse.redirect(loginUrl));
     }
     {
       const isValidSession = await validateAppwriteSessionSecret(sessionSecret);
       if (!isValidSession) {
         const loginUrl = new URL("/login", request.url);
         loginUrl.searchParams.set("redirect", `${pathname}${search}`);
-        const response = NextResponse.redirect(loginUrl);
+        const response = withCsp(NextResponse.redirect(loginUrl));
         response.cookies.delete(sessionCookieName);
         return response;
       }
@@ -298,13 +354,13 @@ export default async function proxy(request: NextRequest) {
     if (pathname === "/") {
       const rewriteUrl = request.nextUrl.clone();
       rewriteUrl.pathname = "/app/community";
-      return NextResponse.rewrite(rewriteUrl);
+      return rewriteWithNonce(rewriteUrl);
     }
 
     // Rewrite /anything → /app/community/anything
     const rewriteUrl = request.nextUrl.clone();
     rewriteUrl.pathname = `/app/community${pathname}`;
-    return NextResponse.rewrite(rewriteUrl);
+    return rewriteWithNonce(rewriteUrl);
   }
 
   // ── Protected routes → validate session, not just cookie presence ─────
@@ -317,7 +373,7 @@ export default async function proxy(request: NextRequest) {
     if (!hasSessionSecret) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("redirect", `${pathname}${search}`);
-      return NextResponse.redirect(loginUrl);
+      return withCsp(NextResponse.redirect(loginUrl));
     }
 
     // Actually validate the session against Appwrite (cached 15s)
@@ -326,7 +382,7 @@ export default async function proxy(request: NextRequest) {
       // Expired/invalid cookie → clear it and redirect to login
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("redirect", `${pathname}${search}`);
-      const response = NextResponse.redirect(loginUrl);
+      const response = withCsp(NextResponse.redirect(loginUrl));
       response.cookies.delete(sessionCookieName);
       return response;
     }
@@ -336,7 +392,7 @@ export default async function proxy(request: NextRequest) {
   if (isAuthRoute && hasSessionSecret) {
     const isValidSession = await validateAppwriteSessionSecret(sessionSecret);
     if (!isValidSession) {
-      return NextResponse.next();
+      return nextWithNonce();
     }
 
     const redirectTarget = request.nextUrl.searchParams.get("redirect");
@@ -346,13 +402,13 @@ export default async function proxy(request: NextRequest) {
       !redirectTarget.startsWith("//") &&
       !redirectTarget.includes("\\")
     ) {
-      return NextResponse.redirect(new URL(redirectTarget, request.url));
+      return withCsp(NextResponse.redirect(new URL(redirectTarget, request.url)));
     }
 
-    return NextResponse.redirect(new URL("/app/dashboard", request.url));
+    return withCsp(NextResponse.redirect(new URL("/app/dashboard", request.url)));
   }
 
-  return NextResponse.next();
+  return nextWithNonce();
 }
 
 export const config = {

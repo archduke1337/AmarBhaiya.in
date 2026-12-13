@@ -86,6 +86,13 @@ export async function getStudentEnrolledCourses(
   if (!userId) return [];
   try {
     const { tablesDB } = await createAdminClient();
+    // Categories depend on nothing, so start that fetch immediately; the
+    // remaining fetches only need the enrollments (for courseIds) — or just
+    // the userId (progress) — and run in parallel below instead of waterfall.
+    const categoryRowsPromise = safeListAllRows<AnyRow & { name?: string }>(
+      tablesDB, APPWRITE_CONFIG.tables.categories,
+      [Query.orderAsc("order")]
+    );
     const enrollmentRows = await safeListAllRows<EnrollmentRow>(
       tablesDB, APPWRITE_CONFIG.tables.enrollments,
       [Query.equal("userId", [userId])]
@@ -95,23 +102,22 @@ export async function getStudentEnrolledCourses(
     const courseIds = activeEnrollmentRows
       .map((e) => (typeof e.courseId === "string" ? e.courseId : ""))
       .filter(Boolean);
-    const courses = await listRowsByFieldValues<CourseRow>(
-      tablesDB, APPWRITE_CONFIG.tables.courses, "$id", courseIds
-    );
+    const [courses, categoryRows, progressRows, lessonRows] = await Promise.all([
+      listRowsByFieldValues<CourseRow>(
+        tablesDB, APPWRITE_CONFIG.tables.courses, "$id", courseIds
+      ),
+      categoryRowsPromise,
+      safeListAllRows<AnyRow>(
+        tablesDB, APPWRITE_CONFIG.tables.progress,
+        [Query.equal("userId", [userId])]
+      ),
+      listRowsByFieldValues<LessonRow>(
+        tablesDB, APPWRITE_CONFIG.tables.lessons, "courseId", courseIds
+      ),
+    ]);
     const courseMap = new Map(courses.map((c) => [c.$id, c]));
-    const categoryRows = await safeListAllRows<AnyRow & { name?: string }>(
-      tablesDB, APPWRITE_CONFIG.tables.categories,
-      [Query.orderAsc("order")]
-    );
     const categoryNameById = new Map<string, string>(
       categoryRows.map((cat) => [cat.$id, typeof cat.name === "string" ? cat.name : "General"])
-    );
-    const progressRows = await safeListAllRows<AnyRow>(
-      tablesDB, APPWRITE_CONFIG.tables.progress,
-      [Query.equal("userId", [userId])]
-    );
-    const lessonRows = await listRowsByFieldValues<LessonRow>(
-      tablesDB, APPWRITE_CONFIG.tables.lessons, "courseId", courseIds
     );
     const lessonsByCourse = new Map<string, LessonRow[]>();
     for (const lesson of lessonRows) {

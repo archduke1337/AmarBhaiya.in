@@ -2,7 +2,7 @@ import { Query } from "node-appwrite";
 import { APPWRITE_CONFIG } from "../config";
 import { createAdminClient } from "../server";
 import {
-  safeListAllRows, safeListRows, safeCountRows, safeGetRow, listRowsByFieldValues,
+  safeListAllRows, safeListRows, safeCountRows, safeGetRow, listRowsByFieldValues, fetchUserSummariesById,
   getInstructorBaseQueries, buildInstructorCourseHealth, isActiveEnrollmentRow,
   toDate, getSafeHttpUrl, toStringArray, sortLiveSessionsForDashboard,
   isSubmissionReviewed, getSubmissionReviewedAt,
@@ -113,13 +113,17 @@ export async function getInstructorStudents(scope: InstructorScope) {
       .sort((a, b) => (toDate(b.enrolledAt)?.getTime() ?? 0) - (toDate(a.enrolledAt)?.getTime() ?? 0));
     if (activeEnrollmentRows.length === 0) return [];
     const uniqueUserIds = [...new Set(activeEnrollmentRows.map((r) => String(r.userId)))];
-    const userMap = new Map<string, { name: string; email: string }>();
-    await Promise.all(uniqueUserIds.map(async (userId) => {
-      try {
-        const user = await users.get({ userId });
-        userMap.set(userId, { name: user.name || "Unknown user", email: user.email || "No email" });
-      } catch { userMap.set(userId, { name: userId, email: "No email" }); }
-    }));
+    // One users.list pass for all student identities (was one users.get per
+    // student); missing users keep the old label fallbacks below.
+    const userSummaries = await fetchUserSummariesById(users, uniqueUserIds);
+    const userMap = new Map<string, { name: string; email: string }>(
+      uniqueUserIds.map((userId): [string, { name: string; email: string }] => {
+        const summary = userSummaries.get(userId);
+        return [userId, summary
+          ? { name: summary.name || "Unknown user", email: summary.email || "No email" }
+          : { name: userId, email: "No email" }];
+      })
+    );
     return activeEnrollmentRows.map((enrollment) => {
       const userId = String(enrollment.userId);
       const courseId = typeof enrollment.courseId === "string" ? enrollment.courseId : "";
@@ -158,11 +162,15 @@ export async function getInstructorSubmissionQueue(scope: InstructorScope) {
     if (assignmentIds.length === 0) return [];
     const submissionRows = await listRowsByFieldValues<SubmissionRow>(tablesDB, APPWRITE_CONFIG.tables.submissions, "assignmentId", assignmentIds);
     const userIds = [...new Set(submissionRows.map((r) => (typeof r.userId === "string" ? r.userId.trim() : "")).filter(Boolean))];
-    const userNameById = new Map<string, string>();
-    await Promise.all(userIds.map(async (userId) => {
-      try { const a = await users.get({ userId }); userNameById.set(userId, a.name || a.email || userId); }
-      catch { userNameById.set(userId, "Student"); }
-    }));
+    // One users.list pass for all submitter names (was one users.get per
+    // submission author); missing users keep the "Student" fallback below.
+    const userSummaries = await fetchUserSummariesById(users, userIds);
+    const userNameById = new Map<string, string>(
+      userIds.map((userId): [string, string] => {
+        const summary = userSummaries.get(userId);
+        return [userId, summary ? summary.name || summary.email || userId : "Student"];
+      })
+    );
     return submissionRows.map((row) => {
       const assignment = assignmentById.get(row.assignmentId ?? "");
       if (!assignment) return null;

@@ -11,14 +11,38 @@
 
 import Link from "next/link";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
 import { ArrowRight } from "lucide-react";
 import { RevealWrapper } from "@/components/ui/reveal-wrapper";
 import { getHomePageContent } from "@/server/appwrite/marketing-content";
 import { AnnouncementBanner } from "@/components/marketing/announcement-banner";
 import { SectionHeading } from "@/components/marketing/section-heading";
-import { MagneticCta } from "@/components/marketing/magnetic-cta";
-import { GlowFeatureCards } from "@/components/marketing/glow-features";
+
+// Decorative client islands are code-split via next/dynamic. This module is a
+// Server Component, so ssr stays on by default: they still server-render (no
+// layout shift, CTAs are real links in the initial HTML) while their JS ships
+// as separate chunks. RevealWrapper stays a static import — it wraps the
+// above-fold hero and every section, so extracting sections around it would
+// not be a trivially safe lazy split.
+const MagneticCta = dynamic(
+  () => import("@/components/marketing/magnetic-cta").then((m) => m.MagneticCta),
+  { loading: () => null }
+);
+const GlowFeatureCards = dynamic(
+  () => import("@/components/marketing/glow-features").then((m) => m.GlowFeatureCards),
+  {
+    loading: () => (
+      <div className="grid gap-4 sm:grid-cols-2" aria-hidden="true">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="card-bezel">
+            <div className="card-bezel-inner h-full min-h-[10.5rem] animate-pulse p-6" />
+          </div>
+        ))}
+      </div>
+    ),
+  }
+);
 
 export const revalidate = 3600;
 

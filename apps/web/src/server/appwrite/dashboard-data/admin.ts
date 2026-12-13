@@ -3,7 +3,7 @@ import type { Models } from "node-appwrite";
 import { APPWRITE_CONFIG } from "../config";
 import { createAdminClient } from "../server";
 import {
-  safeListAllRows, safeListRows, safeCountRows, listRowsByFieldValues,
+  safeListAllRows, safeListRows, safeCountRows, listRowsByFieldValues, fetchUserSummariesById,
   toDate, getSafeHttpUrl, resolveRoleFromLabels, isActiveEnrollmentRow,
   isToday, buildRsvpCountBySessionId, sortLiveSessionsForDashboard,
   type AnyRow,
@@ -20,18 +20,25 @@ export type {
 export async function getAdminDashboardStats() {
   try {
     const { tablesDB, users } = await createAdminClient();
-    const [usersTotal, enrollmentRows, completedPaymentRows, liveSessions, courseRows] = await Promise.all([
+    // Counts come from `total` on limit(1) queries (safeCountRows) instead of
+    // fetching every row to count in JS. Active enrollments use the indexed
+    // `isActive` flag: every write site that cancels an enrollment also sets
+    // isActive=false (status="cancelled" is never written with isActive=true),
+    // which matches isActiveEnrollmentRow for well-formed rows.
+    const [usersTotal, totalEnrollments, activeEnrollments, completedEnrollments, completedPaymentRows, liveSessions, totalCourses, publishedCourses] = await Promise.all([
       users.list({ queries: [Query.limit(1)] }).then((r) => r.total).catch(() => 0),
-      safeListAllRows<EnrollmentRow>(tablesDB, APPWRITE_CONFIG.tables.enrollments),
+      safeCountRows(tablesDB, APPWRITE_CONFIG.tables.enrollments),
+      safeCountRows(tablesDB, APPWRITE_CONFIG.tables.enrollments, [Query.equal("isActive", [true])]),
+      safeCountRows(tablesDB, APPWRITE_CONFIG.tables.enrollments, [Query.greaterThanEqual("progress", 100)]),
+      // Revenue is a SUM over completed payments: Appwrite TablesDB has no
+      // server-side aggregation, so rows must be read — kept bounded by
+      // safeListAllRows' existing 500-row pagination.
       safeListAllRows<PaymentRow>(tablesDB, APPWRITE_CONFIG.tables.payments, [Query.equal("status", ["completed"])]),
       safeCountRows(tablesDB, APPWRITE_CONFIG.tables.liveSessions, [Query.equal("status", ["scheduled", "live"])]),
-      safeListAllRows<CourseRow>(tablesDB, APPWRITE_CONFIG.tables.courses),
+      safeCountRows(tablesDB, APPWRITE_CONFIG.tables.courses),
+      safeCountRows(tablesDB, APPWRITE_CONFIG.tables.courses, [Query.equal("isPublished", [true])]),
     ]);
-    const activeEnrollments = enrollmentRows.filter(isActiveEnrollmentRow).length;
-    const completedEnrollments = enrollmentRows.filter((r) => Number((r as AnyRow).progress ?? 0) >= 100).length;
-    const completionRate = enrollmentRows.length > 0 ? Math.round((completedEnrollments / enrollmentRows.length) * 100) : 0;
-    const totalCourses = courseRows.length;
-    const publishedCourses = courseRows.filter((r) => Boolean((r as AnyRow).isPublished)).length;
+    const completionRate = totalEnrollments > 0 ? Math.round((completedEnrollments / totalEnrollments) * 100) : 0;
     const startOfMonth = new Date(); startOfMonth.setDate(1); startOfMonth.setHours(0, 0, 0, 0);
     const monthlyRevenue = completedPaymentRows.filter((p) => { const d = toDate(p.createdAt); return d ? d >= startOfMonth : false; }).reduce((s, p) => s + Number(p.amount ?? 0), 0) / 100;
     const totalRevenue = completedPaymentRows.reduce((s, p) => s + Number(p.amount ?? 0), 0) / 100;
@@ -93,13 +100,15 @@ export async function getAdminCourses(): Promise<AdminCourseItem[]> {
     }
   }
 
-  // Resolve instructor names
+  // Resolve instructor names via one users.list pass (see
+  // fetchUserSummariesById) instead of one users.get per instructor.
+  // Missing users fall back to their id, as the old per-id catch did.
   const rawIds = coursesResult.map((c) => String((c as AnyRow).instructorId ?? ""));
   const instructorIds = [...new Set(rawIds.filter((id) => id.length > 0))];
-  const instructorNameMap = new Map<string, string>();
-  await Promise.all(instructorIds.map(async (id: string) => {
-    try { const u = await users.get({ userId: id }); instructorNameMap.set(id, u.name || id); } catch { instructorNameMap.set(id, id); }
-  }));
+  const instructorSummaries = await fetchUserSummariesById(users, instructorIds);
+  const instructorNameMap = new Map<string, string>(
+    instructorIds.map((id): [string, string] => [id, instructorSummaries.get(id)?.name || id])
+  );
 
   return coursesResult.map((course) => {
     const row = course as AnyRow;
@@ -145,8 +154,12 @@ export async function getAdminPayments(options?: { limit?: number }) {
     const courseRows = await listRowsByFieldValues<CourseRow>(tablesDB, APPWRITE_CONFIG.tables.courses, "$id", courseIds);
     for (const row of courseRows) { courseMap.set(row.$id, typeof row.title === "string" ? row.title : row.$id); courseSlugMap.set(row.$id, typeof row.slug === "string" ? row.slug : row.$id); }
     for (const courseId of courseIds) { if (!courseMap.has(courseId)) courseMap.set(courseId, courseId); if (!courseSlugMap.has(courseId)) courseSlugMap.set(courseId, courseId); }
-    const userMap = new Map<string, string>();
-    await Promise.all(userIds.map(async (userId) => { try { const u = await users.get({ userId }); userMap.set(userId, u.name || userId); } catch { userMap.set(userId, userId); } }));
+    // One users.list pass for all payment user names (was one users.get per
+    // user); missing users fall back to their id, as the old per-id catch did.
+    const userSummaries = await fetchUserSummariesById(users, userIds);
+    const userMap = new Map<string, string>(
+      userIds.map((userId): [string, string] => [userId, userSummaries.get(userId)?.name || userId])
+    );
     return sortedPaymentRows.map((payment) => ({
       id: payment.$id, userId: typeof payment.userId === "string" ? payment.userId : "",
       providerRef: typeof payment.providerRef === "string" ? payment.providerRef : payment.$id,

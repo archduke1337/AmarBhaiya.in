@@ -1,4 +1,5 @@
 import { Query } from "node-appwrite";
+import type { Models } from "node-appwrite";
 
 import type { Role } from "@/lib/utils/constants";
 import type {
@@ -590,7 +591,14 @@ export async function safeListRows<Row extends AnyRow>(
       queries,
     });
     return { rows: response.rows, total: response.total };
-  } catch {
+  } catch (error) {
+    // DB-04: surface list failures in server logs (with table context)
+    // instead of silently returning an empty page that looks like "no data".
+    console.error(
+      "[Appwrite] list failed",
+      tableId,
+      error instanceof Error ? error.message : String(error)
+    );
     return { rows: [], total: 0 };
   }
 }
@@ -602,6 +610,58 @@ export async function safeCountRows(
 ): Promise<number> {
   const response = await safeListRows<AnyRow>(tablesDB, tableId, [...queries, Query.limit(1)]);
   return response.total;
+}
+
+export type AppwriteUserSummary = { id: string; name: string; email: string };
+
+/**
+ * Resolve Appwrite user summaries for a set of ids with a single pass over
+ * `users.list` (100/page, filtered in JS) instead of one `users.get` per row.
+ * `users.list` cannot filter by `$id` (filterable attributes are name, email,
+ * labels, …), so ids are matched client-side while paging; paging stops as
+ * soon as every requested id is found. Ids with no matching user are simply
+ * absent from the returned Map — callers apply their own fallback (as they
+ * previously did in the per-id `catch` branch). A failed page ends the scan
+ * and returns whatever was found so far.
+ */
+export async function fetchUserSummariesById(
+  users: AdminClient["users"],
+  userIds: Iterable<string>
+): Promise<Map<string, AppwriteUserSummary>> {
+  const needed = new Set<string>();
+  for (const id of userIds) {
+    const trimmed = id.trim();
+    if (trimmed.length > 0) needed.add(trimmed);
+  }
+  const found = new Map<string, AppwriteUserSummary>();
+  if (needed.size === 0) return found;
+
+  const pageSize = 100;
+  let offset = 0;
+  while (found.size < needed.size) {
+    let page: Models.UserList<Models.DefaultPreferences>;
+    try {
+      page = await users.list({
+        queries: [Query.orderAsc("registration"), Query.limit(pageSize), Query.offset(offset)],
+      });
+    } catch (error) {
+      console.error(
+        "[Appwrite] users.list scan failed",
+        `offset=${offset} wanted=${needed.size} found=${found.size}`,
+        error instanceof Error ? error.message : String(error)
+      );
+      break;
+    }
+    for (const user of page.users) {
+      if (needed.has(user.$id)) {
+        found.set(user.$id, { id: user.$id, name: user.name ?? "", email: user.email ?? "" });
+      }
+    }
+    if (page.users.length < pageSize) break;
+    if (page.total > 0 && offset + page.users.length >= page.total) break;
+    offset += page.users.length;
+  }
+  return found;
 }
 
 export async function safeGetRow<Row extends AnyRow>(
@@ -629,9 +689,26 @@ export async function safeListAllRows<Row extends AnyRow>(
   const rows: Row[] = [];
   let offset = 0;
   while (true) {
-    const response = await safeListRows<Row>(tablesDB, tableId, [
-      ...queries, Query.limit(pageSize), Query.offset(offset),
-    ]);
+    let response: { rows: Row[]; total: number };
+    try {
+      const result = await tablesDB.listRows<Row>({
+        databaseId: APPWRITE_CONFIG.databaseId,
+        tableId,
+        queries: [...queries, Query.limit(pageSize), Query.offset(offset)],
+      });
+      response = { rows: result.rows, total: result.total };
+    } catch (error) {
+      // DB-04: log mid-pagination failures with progress context; return
+      // the rows fetched so far (previous behaviour via safeListRows'
+      // empty-page break) so callers keep the same return shape.
+      console.error(
+        "[Appwrite] listAllRows failed mid-pagination",
+        tableId,
+        `offset=${offset} fetched=${rows.length}`,
+        error instanceof Error ? error.message : String(error)
+      );
+      break;
+    }
     rows.push(...response.rows);
     if (response.rows.length < pageSize) break;
     offset += response.rows.length;

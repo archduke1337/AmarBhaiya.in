@@ -73,10 +73,15 @@ export default async function getConfig(): Promise<NextConfig> {
             value: "max-age=63072000; includeSubDomains; preload",
           },
           {
+            // Fallback CSP for non-document responses. Document (page)
+            // responses get a per-request nonce CSP from src/proxy.ts
+            // (script-src 'nonce-…' 'strict-dynamic' via the x-nonce
+            // header), and that proxy-set header overrides this one there —
+            // keep the directives below in sync with src/proxy.ts.
             key: "Content-Security-Policy",
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' https://vercel.live https://va.vercel-scripts.com https://checkout.razorpay.com",
+              "script-src 'self' https://vercel.live https://va.vercel-scripts.com https://checkout.razorpay.com",
               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
               "img-src 'self' data: blob: https://*.appwrite.io https://cloud.appwrite.io https://*.vercel.app https://vercel.com",
               "font-src 'self' https://fonts.gstatic.com",

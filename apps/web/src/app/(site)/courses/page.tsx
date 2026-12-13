@@ -1,20 +1,37 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { ArrowRight, Download } from "lucide-react";
 
 import { RetroPanel } from "@/components/marketing/retro-panel";
 import { SectionHeading } from "@/components/marketing/section-heading";
-import { CourseCategoryTabs } from "@/components/marketing/course-category-tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
 import {
   getPublicCoursesPageData,
   type PublicCourseListItem,
 } from "@/server/appwrite/marketing-content";
+
+// AnimatedTabs island is code-split via next/dynamic. This module is a Server
+// Component, so ssr stays on by default: the tabs still server-render in the
+// initial HTML while their JS ships as a separate chunk.
+const CourseCategoryTabs = dynamic(
+  () =>
+    import("@/components/marketing/course-category-tabs").then(
+      (m) => m.CourseCategoryTabs
+    ),
+  {
+    loading: () => (
+      <div
+        aria-hidden="true"
+        className="min-h-11 w-full animate-pulse rounded-full bg-surface-hover/50"
+      />
+    ),
+  }
+);
 
 type SearchParams = Promise<{
   q?: string;
