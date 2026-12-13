@@ -250,7 +250,7 @@ export async function createResourceOrder({
   return {
     keyId: getRazorpayPublicKey(),
     orderId: order.id,
-    amount: order.amount,
+    amount: amountInPaise,
     currency: order.currency,
     purchaseId: purchaseRow.$id,
   };

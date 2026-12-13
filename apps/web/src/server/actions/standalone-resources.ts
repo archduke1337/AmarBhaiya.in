@@ -178,7 +178,7 @@ export async function updateStandaloneResourceAction(
 export async function incrementResourceDownloadAction(
   formData: FormData
 ): Promise<ActionResult> {
-  const { user } = await requireAuth();
+  const user = await requireAuth();
 
   const resourceId = String(formData.get("resourceId") ?? "");
   if (!resourceId) {

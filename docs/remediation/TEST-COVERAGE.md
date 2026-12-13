@@ -6,7 +6,8 @@
 | Typecheck | `npm run typecheck` | ✅ exit 0 |
 | Lint | `npm run lint` | ✅ exit 0 |
 | Build | `npm run build` | ✅ exit 0 — static routes evidence: /legal /pricing /privacy /parents /terms /refund-policy /support ab `○` (PERF-01) |
-| Unit tests | `npm test --workspace=@amarbhaiya/web` (Vitest 5.1.2) | ✅ **23/23 passed** (3 files, 0.77s) |
+| Unit tests | `npm test --workspace=@amarbhaiya/web` (Vitest 5.1.2) | ✅ **29/29 passed** (4 files incl. certificate-pdf 6 tests) |
+| CSP runtime check | `next start` + `curl -I /legal` (local prod server) | ✅ exactly **one** CSP header; `script-src 'self' 'nonce-<uuid>' 'strict-dynamic' …`, no unsafe-inline in scripts |
 | Dependency audit | `npm audit --omit=dev` | ✅ **0 vulnerabilities** (baseline: 8 prod, 32 full) |
 | Setup script syntax | `node --check setup-appwrite.mjs / orphan-sweep.mjs` | ✅ both pass |
 
